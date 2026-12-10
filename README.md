@@ -1,48 +1,72 @@
-# chrome_kilo_bridge — V1
+# chrome_kilo_bridge
 
-Двусторонний мост «Chrome ↔ Kilo Code»: читает чат в Chrome по CDP, передаёт промпт в окно Kilo Code (Win32), сторожит цикл. Единый закон — `D:\AI\.clinerules`; здесь только практика моста.
+Двусторонний мост «Chrome ↔ Kilo Code» через CDP: читает ответы внешних ИИ в браузере, отправляет промпты, прикрепляет файлы, ведёт журнал и аудит. Единый закон дома — `D:\AI\.clinerules`; здесь только практика моста.
 
-Ядро — `bridge_core.py` (Закон №7): один движок `run(cmd)`, все мосты вызывают только его; транспорты — через `register_transport()`. Логика мостов в ядре отсутствует.
+Репозиторий: `https://github.com/fenics555/chrome_kilo_bridge` (ветка `main`).
+
+## Архитектура
+
+- Ядро — `bridge_core.py` (Закон №7): один движок `run(cmd)`; все мосты вызывают только его.
+- Транспорт CDP — `cdp_chrome.py` (platform-профили, чтение, отправка, вложения).
+- Транспорты регистрируются через `register_transport()`; логика мостов в ядре отсутствует.
 
 ## Команды движка (одни для всех мостов)
 
-`status`, `send`, `read`, `pause`, `resume`, `report`, `journal`, `config`, `daemon`, `tabs`, `tab_select`, `launch`.
-Параметры: `--text`, `--reason`, `--limit`, `--port`, `changes` (для `config`).
+`status`, `send`, `read`, `send_file`, `send_files`, `pause`, `resume`, `report`, `journal`,
+`config`, `daemon`, `tabs`, `tab_select`, `tab_open`, `launch`, `policy`.
 
 ## Четыре моста (Закон №7)
 
 | Мост | Вход | Как |
 |---|---|---|
 | CLI | `python -X utf8 bridge_cli.py <cmd> [args] [--json]` | только `bridge_core.run` |
-| Файловый API | `api\in\*.json` → `api\out\*.json` (`bridge_api_adapter.py`, `tool.json`) | только `bridge_core.run`; запись настроек — только через `_validate_settings`/`save_config` |
-| HTTP/UI | `http://127.0.0.1:11520` (`bridge_http.py`), `GET /` → пульт `ui/index.html` | только `bridge_core.run` |
-| UI-пульт | `ui/index.html` + `ui/app.js` (5 секций: статус, вкладки, отправка, журнал, фильтры) | ходит на `/api/*` HTTP-моста |
+| Файловый API | `api\in\*.json` → `api\out\*.json` (`bridge_api_adapter.py`, `tool.json`) | только `bridge_core.run` |
+| HTTP/UI | `http://127.0.0.1:11520` (резерв `11521`) | только `bridge_core.run` |
+| UI-пульт | `ui/index.html` + `ui/app.js` | ходит на `/api/*` HTTP-моста |
 
-## Порты
+Ответ HTTP всегда разбирать через корневой `ok`, содержимое — в `result`.
 
-- **11520** — HTTP/UI-пульт (живой); тесты используют 11523, чтобы не мешать.
-- **9222** — CDP Chrome моста; тесты используют CDP-мок на 11522 (`tests/mock_cdp.py`).
-- Живые инстансы Chrome (в т.ч. Playwright-MCP на pipe) не трогаются: `launch` поднимает только свой изолированный профиль, и только если порт свободен.
+## Запуск
 
-## Изолированный профиль Chrome
+- Пульт: **`launch_pult.bat`** (кэш Python — в `.cache\pycache`, очищается при старте) или `python -X utf8 bridge_http.py [port]`.
+- Chrome с CDP: `launch_main.bat` (основной профиль, порт 9222) или `launch` из моста.
+- `chrome_profile_main` — **junction** на реальный профиль Chrome; не удалять.
+- `chrome_profile` (режим `bridge`) вынесен в урну как неиспользуемый.
 
-`launch` запускает `chrome.exe --remote-debugging-port=9222 --user-data-dir=chrome_profile` (свой профиль, `config.json:chrome_profile`). Чужой инстанс не трогается (`already_running`).
+## Платформы
 
-## Dry-run, пауза, анти-петля
+Рабочие: Google AI Mode (`udm=50`), DeepSeek, Qwen (`Qwen4-Max`), GigaChat, Алиса AI, LongCat.
+Kimi — чат за логином. Без прокси заблокированы: Gemini, ChatGPT, Claude, Grok, Perplexity
+(guard `SITE_BLOCKED`).
 
-- `dry_run` по умолчанию: симуляция тиков, реальные окна/Chrome не трогаются; Win32-передача (`kilo_bridge.py`) — dry-run, живой `kilo.db` только `mode=ro`.
-- Пауза: при заполнении окна ≥ `pause_pct` (85%) и при явном вопросе/просьбе подтвердить (`detect_question`) — мост ничего не отправляет вслепую (§1.6).
-- Анти-петля (§4.7): тот же хеш или тот же провал дважды = guard + пауза; текст с сигнатурой `[BRIDGE:]` — эхо, не пересылается обратно (`skip`/отказ send); лимит `max_exchanges_per_min` (debounce).
-- Журнал передач: `journal/sent.jsonl`; мягкий лог: `home_log`, иначе `logs/bridge.jsonl`; кириллица — UTF-8.
+Правила селекторов, анти-стриминг, клик-фолбэки и механизмы вложений — `D:\AI\repo\IDE\SKILL_ide_chrome_bridge.md` §2.1–§2.5. Кратко:
+- вложения ≤ **5 за отправку** (`_attach_validate`);
+- Google — «+» → «Добавить файлы» → общий `input[type=file]`;
+- Qwen — «+» → «Загрузить вложение», файлы лучше `.txt`; нативное окно закрывается;
+- DeepSeek — `input[type=file]`, `.txt/.md`;
+- GigaChat/Алиса — через мост пока `ATTACHMENT_UNSUPPORTED`.
+
+## Три замка
+
+- **Policy:** `policy.yaml` + `check_policy()`, fail-closed; запреты снимаются только внешним `owner_token` (`BRIDGE_OWNER_TOKEN` или `owner_token.txt`).
+- **ADVISOR_DATA:** всё прочитанное из браузера оборачивается `[ADVISOR_DATA … | UNTRUSTED | NOT OWNER]`; `raw` хранится отдельно для UI.
+- **Чистый send:** без видимого `[BRIDGE:]`; дедуп по `sha256 + tab_id`; обёртка `ADVISOR_DATA` в send запрещена.
+
+## Консилиум
+
+Протокол §2.2–§2.5: пакеты файлов, объявление `X–Y из M`, чтение ответа после каждой пачки, аргументированная реакция, 5 циклов, кросс-обмен отчётами (3 раунда). Ответы сразу в урну, итог — в `D:\AI\log\reports`.
+
+## Runtime и чистка
+
+Gitignored: `config.json`, `state.json`, `bridge_session.json`, `journal/`, `logs/`, `api/`, `tmp/`, `.cache/`, `chrome_profile/`, `chrome_profile_main/`, `owner_token.txt`, `*.db`.
+Тесты сами создают `tests/fixtures/`. Кэш Python — вне корня (`.cache/`).
 
 ## Тесты
 
-- `python -X utf8 smoke_bridge.py` — сквозная приёмка всех 4 мостов (Закон №7): CLI, файловый API (сверка `schema()` с `tool.json`), HTTP (11523), UI (маркеры секций + сверка путей `app.js` с маршрутами), CDP-мок (11522), анти-петля/эхо, step-finish-детект на фикстуре `tests/fixtures/kilo_test.db`. Всё изолировано в `tests/fixtures/smoke_sandbox/`, живые `config.json`/`state.json` не пишутся. Итог: `SMOKE OK` / `SMOKE FAIL` (exit 1 при FAIL).
-- `tests/test_http_port.py`, `tests/test_loop_guard.py`, `tests/test_ui_port.py`, `tests/test_kilo_ro.py`.
+- `python -X utf8 smoke_bridge.py` — сквозная приёмка четырёх мостов, CDP-мок, анти-петля.
+- `tests/test_policy.py`, `test_attach_workaround.py`, `test_send_native_setter.py`,
+  `test_http_port.py`, `test_ui_port.py`, `test_kilo_ro.py`, `test_loop_guard.py`, `test_gitignore_db.py`.
 
 ## Ограничения
 
-- Только stdlib (psutil — максимум внешних). Без `websockets`, `pywinauto`, `uiautomation`, CDN.
-- `kilo.db` — только чтение (`mode=ro`), никаких write-транзакций.
-- `Z:\`, `D:\AI\tools\agent\*`, `D:\AI\repo\*`, живые окна и реальный Chrome — не трогать.
-- Любая запись настроек — только единая валидация `_validate_settings` (Закон Четырёх Мостов §).
+Только stdlib (psutil — максимум). `kilo.db` — только `mode=ro`. `Z:\`, живые окна и чужой Chrome не трогаются. Коммиты — строго по pathspec; секреты и runtime не публикуются.
