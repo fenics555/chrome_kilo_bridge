@@ -1,0 +1,70 @@
+# -*- coding: utf-8 -*-
+# CLI-мост (Закон №7): команды tool.json вызывают только bridge_core.run. Вывод — UTF-8 через buffer.
+import json
+import sys
+from pathlib import Path
+
+import bridge_core
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    import kilo_bridge  # noqa: F401  транспорт 'kilo'
+    import cdp_chrome  # noqa: F401  транспорт 'chrome'
+    import bridge_daemon  # noqa: F401  суточный сторож (регистрация impl)
+except Exception as exc:  # noqa: BLE001
+    TRANSPORT_ERROR = str(exc)[:150]
+else:
+    TRANSPORT_ERROR = ""
+
+USAGE = ("python -X utf8 bridge_cli.py <status|send|read|pause|resume|report|journal|config|"
+         "daemon|tabs|tab_select|launch|tab_open> [args] [--json]")
+
+
+def parse(argv):
+    as_json = "--json" in argv
+    args = [a for a in argv if a != "--json"]
+    cmd = args[0] if args else "status"
+    kw = {}
+    rest, i = args[1:], 0
+    while i < len(rest):
+        if rest[i].startswith("--"):
+            key = rest[i][2:]
+            if key == "text":
+                kw[key] = " ".join(rest[i + 1:])
+                break
+            if i + 1 < len(rest):
+                kw[key] = int(rest[i + 1]) if key == "limit" else rest[i + 1]
+                if key == "profile" and cmd == "launch":
+                    kw["profile_mode"] = kw[key]
+                i += 2
+            else:
+                i += 1
+        else:
+            if cmd == "tab_open" and "url" not in kw:
+                kw["url"] = rest[i]
+            elif cmd == "send" and "text" not in kw:
+                kw["text"] = rest[i]
+            i += 1
+    return cmd, kw, as_json
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv:
+        sys.stdout.buffer.write((USAGE + "\n").encode("utf-8"))
+        return 1
+    cmd, kw, as_json = parse(argv)
+    res = bridge_core.run(cmd, **kw)
+    if TRANSPORT_ERROR:
+        res["transport_import_error"] = TRANSPORT_ERROR
+    bridge_core.soft_log("cli:" + cmd, json.dumps(res, ensure_ascii=False)[:200])
+    if as_json:
+        sys.stdout.buffer.write(json.dumps(res, ensure_ascii=False).encode("utf-8") + b"\n")
+    else:
+        lines = [f"[cli:{cmd}]"] + [f"{k}: {v}" for k, v in res.items() if k != "cmd"]
+        sys.stdout.buffer.write(("\n".join(lines) + "\n").encode("utf-8"))
+    return 0 if "error" not in res else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,31 @@
+{
+  "id": "chrome_kilo_bridge",
+  "title": "МОСТ CHROME↔KILO (CDP 9222, пульт UI на 11520, файловый API)",
+  "engine": "bridge_core.py",
+  "kind": "other",
+  "group": "Мосты",
+  "needs_creo": false,
+  "class": "Г",
+  "gui": "ui/index.html",
+  "gui_port": 11520,
+  "gui_bat": null,
+  "readme": "README.md",
+  "cli": ["python -X utf8 bridge_core.py status|report|pause|resume --json"],
+  "commands": ["status", "send", "read", "pause", "resume", "report", "journal", "config", "daemon", "tabs", "tab_select", "launch", "tab_open"],
+  "inputs": [
+    {"name": "cdp_port", "type": "int", "default": 9222, "desc": "CDP-порт Chrome"},
+    {"name": "ui_port", "type": "int", "default": 11520, "desc": "порт пульта UI"},
+    {"name": "tab_filter", "type": "string", "default": "gemini.google.com|aistudio|deepseek", "desc": "фильтр вкладок"},
+    {"name": "window_limit", "type": "int", "default": 262144, "desc": "лимит окна (токены)"},
+    {"name": "pause_pct", "type": "int", "default": 85, "desc": "порог паузы по заполнению окна"},
+    {"name": "max_exchanges_per_min", "type": "int", "default": 12, "desc": "поток обменов в минуту"},
+    {"name": "chrome_profile", "type": "string", "default": "D:\\AI\\tools\\chrome_kilo_bridge\\chrome_profile", "desc": "профиль Chrome"},
+    {"name": "kilo_db", "type": "string", "default": "C:\\Users\\User\\.local\\share\\kilo\\kilo.db", "desc": "БД Kilo (только чтение)"}
+  ],
+  "outputs": {"journal": "journal\\sent.jsonl", "log": "logs\\bridge.jsonl (мягкий home_log, иначе fallback рядом)"},
+  "settings": "config.json",
+  "api_adapter": "bridge_api_adapter.py",
+  "api": {"in": "api\\in\\*.json", "out": "api\\out\\*.json", "commands": ["status", "send", "read", "pause", "resume", "report", "journal", "config", "daemon", "tabs", "tab_select", "launch", "tab_open"]},
+  "deps": ["psutil"],
+  "approval": false
+}

@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+api/
+chrome_profile/
+chrome_profile_main/
+chrome_profile_main
+recon_kilo_db.out
+tests/_*.txt
+tests/fixtures/
+*.db
+tmp/
+config.json
+state.json
+bridge_session.json
+owner_token.txt
+journal/
+logs/

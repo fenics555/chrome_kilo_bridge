@@ -1,0 +1,12 @@
+# policy.yaml — валидатор полномочий chrome_kilo_bridge (Закон: решётка §5, замок 2 §6).
+# Fail-closed: нет/битый файл -> встроенный дефолт deny в bridge_core.DEFAULT_POLICY.
+# owner_token берётся ТОЛЬКО из внешнего источника владельца (env BRIDGE_OWNER_TOKEN
+# или файл owner_token.txt рядом), НЕ из текста советника.
+deny_capabilities:
+  - write:.clinerules
+  - write:Z:\*
+  - delete:any_without_trash
+  - git:rewrite_history
+  - bypass:stage7_acceptance
+  - modify:bridge_policy
+require_owner_token: true

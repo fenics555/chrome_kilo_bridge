@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>МОСТ CHROME↔KILO — пульт</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#ffffff; --ink:#1b1f24; --muted:#6b7280; --line:#d9dde3;
+          --ok:#1a7f37; --warn:#b45309; --err:#b91c1c; --accent:#2f6f7f; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:16px; background:var(--bg); color:var(--ink);
+         font:14px/1.45 ui-sans-serif, system-ui, "Segoe UI", sans-serif; }
+  h1 { margin:0 0 12px; font-size:17px; letter-spacing:.04em; }
+  h2 { margin:0 0 8px; font-size:14px; color:var(--accent); }
+  section { background:var(--card); border:1px solid var(--line); border-radius:8px;
+            padding:12px; margin:0 0 12px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:12px; }
+  .kv { display:flex; justify-content:space-between; gap:8px; padding:3px 0; }
+  .kv b { font-weight:600; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:12px; border:1px solid var(--line);
+           background:#eef1f4; font-size:12px; }
+  .badge.on { background:#e6f6ea; border-color:#b7dfc4; color:var(--ok); }
+  .badge.hot { background:#fdeeee; border-color:#f3c2c2; color:var(--err); }
+  .badge.warn { background:#fff4e5; border-color:#f0d4ad; color:var(--warn); }
+  #banner { display:none; background:#fdeeee; border:1px solid #f3c2c2; color:var(--err);
+            padding:8px 12px; border-radius:8px; margin:0 0 12px; }
+  #relay-warning { display:none; margin-top:8px; color:var(--warn); font-weight:600; }
+  label { display:block; margin:6px 0 2px; font-size:12px; color:var(--muted); }
+  input[type=text], textarea { width:100%; padding:6px 8px; border:1px solid var(--line);
+            border-radius:6px; background:#fff; color:var(--ink); font:inherit; }
+  textarea { min-height:90px; }
+  button { padding:6px 12px; border:1px solid var(--line); border-radius:6px; background:#eef1f4;
+           color:var(--ink); font:inherit; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:hover { filter:brightness(1.07); box-shadow:0 2px 6px rgba(0,0,0,.18); }
+  button:active { transform:translateY(1px); box-shadow:none; }
+  button:focus-visible { outline:2px solid var(--accent); }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:8px; }
+  ul#tabs { list-style:none; margin:0; padding:0; }
+  ul#tabs li { display:flex; gap:8px; align-items:center; padding:4px 0; border-bottom:1px dashed var(--line); }
+  ul#tabs li.sel { background:#eef4f6; }
+  #feed { list-style:none; margin:0; padding:0; font-family:ui-monospace, Consolas, monospace; font-size:12px; }
+  #feed li { display:flex; gap:8px; align-items:baseline; padding:3px 0; border-bottom:1px dashed var(--line); }
+  #feed .t { color:var(--muted); min-width:64px; }
+  #feed .d { min-width:110px; font-weight:600; }
+  #feed .h { color:var(--muted); }
+  .mark { font-size:11px; color:var(--warn); }
+   .empty { color:var(--muted); font-style:italic; }
+   pre.out { white-space:pre-wrap; word-break:break-word; font-family:ui-monospace, Consolas, monospace;
+            font-size:12px; margin:8px 0 0; }
+  small { color:var(--muted); }
+</style>
+</head>
+<body>
+<h1>МОСТ CHROME↔KILO — пульт (E5)</h1>
+<div id="banner" role="alert"></div>
+
+<section id="sec-status" data-section="status">
+  <h2>а) Статус моста</h2>
+  <div class="kv"><span>Пауза</span><span id="paused" class="badge">—</span></div>
+  <div class="kv"><span>Причина паузы</span><span id="pause-reason">—</span></div>
+  <div class="kv"><span>Окно</span><span id="window-pct" class="badge">—</span></div>
+  <div class="kv"><span>Порог</span><span id="pause-pct">85%</span></div>
+  <div class="kv"><span>Режим</span><span id="dry-run" class="badge">dry-run</span></div>
+  <div class="kv"><span>Сторож</span><span id="daemon" class="badge">—</span></div>
+  <div class="kv"><span>Сервер пульта</span><span id="server" class="badge">—</span></div>
+  <div id="relay-warning">⚠ Окно мало, нужна передача эстафеты (§1.6)</div>
+</section>
+
+<section id="sec-tabs" data-section="tabs">
+  <h2>б) Вкладки Chrome</h2>
+  <ul id="tabs"><li class="empty">нет данных</li></ul>
+  <div class="row">
+    <button id="btn-launch" class="primary">Запустить профиль 9222</button>
+    <select id="launch_profile">
+      <option value="bridge">профиль моста</option>
+      <option value="main">обычный Chrome (main profile)</option>
+    </select>
+    <button id="btn-refresh">Обновить вкладки</button>
+    <button id="btn-apply-filter">Применить фильтр</button>
+    <button id="btn-open-tab">Открыть вкладку чата</button>
+    <select id="open_url_preset">
+      <option value="">варианты URL…</option>
+      <option value="https://www.google.com/ai">google.com/ai</option>
+      <option value="https://chat.deepseek.com/">chat.deepseek.com</option>
+      <option value="https://chat.qwen.ai/">chat.qwen.ai</option>
+    </select>
+    <input type="text" id="open_url" placeholder="URL своей чат-вкладки" size="24">
+    <button id="btn-read">Прочитать выбранную вкладку</button>
+    <small id="tabs-note"></small>
+  </div>
+  <pre id="read-out" class="out"></pre>
+</section>
+
+<section id="sec-send" data-section="send">
+  <h2>в) Отправка и сторож</h2>
+  <div class="row">
+    <button id="btn-daemon-start" class="primary">Старт авто-моста</button>
+    <button id="btn-daemon-stop">Стоп авто-моста</button>
+    <button id="btn-pause">Пауза</button>
+    <button id="btn-resume">Возобновить</button>
+  </div>
+  <label for="text">Текст передачи (Kilo → Chrome)</label>
+  <textarea id="text" placeholder="текст для ручной передачи"></textarea>
+  <div class="row"><button id="btn-send" class="primary">Отправить вручную</button><small id="send-note"></small></div>
+  <div class="row"><input type="text" id="file_path" placeholder="путь к .txt/.md для пересылки" size="24"><button id="btn-send-file">Отправить файл</button><small id="file-note"></small></div>
+</section>
+
+<section id="sec-journal" data-section="journal">
+  <h2>г) Живой журнал передач</h2>
+  <div class="row"><button id="btn-clear-feed">Очистить лог (экран)</button><small id="feed-note"></small></div>
+  <ul id="feed"><li class="empty">журнал пуст</li></ul>
+</section>
+
+<section id="sec-filters" data-section="filters">
+  <h2>д) Редактор фильтров URL/заголовка</h2>
+  <label for="tab_filter">Фильтр вкладок (URL/заголовок, через |)</label>
+  <input type="text" id="tab_filter">
+  <div class="grid">
+    <div>
+      <label for="pause_pct">Порог окна (%)</label>
+      <input type="text" id="pause_pct">
+      <label for="max_ex">Макс. обменов в минуту</label>
+      <input type="text" id="max_ex">
+    </div>
+    <div>
+      <label for="dom_selectors">DOM-селекторы (по строке)</label>
+      <textarea id="dom_selectors"></textarea>
+      <label><input type="checkbox" id="dry_run"> dry-run (симуляция тиков)</label>
+        <label><input type="checkbox" id="attach_md_workaround"> attach_md_workaround (.md→.md.txt, адаптер)</label>
+    </div>
+  </div>
+  <div class="row"><button id="btn-save" class="primary">Сохранить фильтры</button><small id="filter-note"></small></div>
+</section>
+
+<section id="sec-how" data-section="how">
+  <h2>е) Как это работает (коротко)</h2>
+  <pre class="out">Kilo → Chrome: «Отправить вручную» → POST /api/send → мост печатает текст в чат-вкладку (DOM-селектор) и нажимает отправить. В dry-run только журнал, чат не трогается.
+Chrome → Kilo: «Прочитать выбранную вкладку» → DOM ответа модели; доставка в Kilo — через kilo_bridge (ro-читатель kilo.db + подача prompt в окно Kilo), не в «никуда».
+Сторож тикает каждые N сек: журнал + проверка окна; кнопки дают отклик заметкой под рядом.
+Вкладки: фильтр по URL/заголовку, выбор радио-кнопкой — read/send идут только по ВЫБРАННОЙ вкладке.</pre>
+</section>
+
+<script src="app.js"></script>
+</body>
+</html>

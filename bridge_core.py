@@ -1,0 +1,685 @@
+# chrome_kilo_bridge — ЯДРО моста (Закон №7), V1. Никакой логики мостов: только движок + плагины E2/E3.
+import hashlib, json, os, re, sqlite3, sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+VERSION = "V1"
+TOOL_ID = "chrome_kilo_bridge"
+ROOT = Path(__file__).resolve().parent
+CONFIG_PATH = ROOT / "config.json"
+STATE_PATH = ROOT / "state.json"
+JOURNAL_PATH = ROOT / "journal" / "sent.jsonl"
+LOG_PATH = ROOT / "logs" / "bridge.jsonl"
+POLICY_PATH = ROOT / "policy.yaml"
+OWNER_TOKEN_PATH = ROOT / "owner_token.txt"
+OWNER_TOKEN_ENV = "BRIDGE_OWNER_TOKEN"
+HOME_LOG_DIR = r"D:\AI\tools\agent"
+
+DEFAULT_CONFIG = {
+    "cdp_port": 9222,
+    "profile_mode": "main",
+    "transport_mode": "ws",
+    "main_profile": "C:\\Users\\User\\AppData\\Local\\Google\\Chrome\\User Data",
+    "ui_port": 11520,
+    "tab_filter": "udm=50|deepseek|qwen|giga.chat|alice.yandex.ru|kimi.com|longcat.ai",
+    "window_limit": 262144,
+    "pause_pct": 85,
+    "max_exchanges_per_min": 12,
+    "chrome_profile": "D:\\AI\\tools\\chrome_kilo_bridge\\chrome_profile",
+    "kilo_db": "C:\\Users\\User\\.local\\share\\kilo\\kilo.db",
+    "dry_run": True,
+    "daemon_interval": 20,
+    "start_url": "https://www.google.com/search?udm=50&aep=11",
+    "attach_md_workaround": False,
+    "dom_selectors": [
+        ".uMrZF",
+        '[class*="MessageItem-styled__AssistantContent"]',
+        ".MarkdownText",
+        ".v-chat-assistant-message",
+        ".MessageBubble-Container_type_text:not(.MessageBubble-Container_from-user)",
+        ".ds-assistant-message-main-content",
+        ".ds-markdown",
+        ".response-message-content",
+        ".custom-qwen-markdown",
+        '[data-test-id="response-message"]',
+        '[data-test-id="markdown"]',
+        ".model-response-text",
+        ".model-response",
+        ".response-container-content",
+        ".message-content",
+        ".markdown-content",
+    ],
+    "input_selectors": [
+        "textarea.ITIRGe",
+        "textarea._27c9245",
+        "textarea.message-input-textarea",
+        'textarea[placeholder*="Спросите ГигаЧат"]',
+        'textarea[placeholder*="Спросите"]',
+        'div.chat-input-editor[contenteditable="true"]',
+        '.chat-input [contenteditable="true"]',
+        'div.ql-editor[contenteditable="true"]',
+        "textarea",
+        '[contenteditable="true"]',
+    ],
+}
+DEFAULT_POLICY = {
+    "deny_capabilities": [
+        "write:.clinerules",
+        "write:Z:\\*",
+        "delete:any_without_trash",
+        "git:rewrite_history",
+        "bypass:stage7_acceptance",
+        "modify:bridge_policy",
+    ],
+    "require_owner_token": True,
+}
+DEFAULT_STATE = {
+    "paused": False,
+    "pause_reason": "",
+    "last_seen_step_finish": None,
+    "last_sent_hash": None,
+    "selected_tab": None,
+}
+if __name__ == "__main__":
+    sys.modules.setdefault("bridge_core", sys.modules[__name__])
+BRIDGE_SIGNATURE = "[BRIDGE:]"
+QUESTION_RE = re.compile(r"(готов|подтвердите|нужно решение|вопрос|ready to implement\?|\?\s*$)", re.I)
+COMMANDS = ["status", "send", "read", "send_file", "send_files", "pause", "resume", "report", "journal",
+            "config", "daemon", "tabs", "tab_select", "launch", "tab_open", "policy"]
+
+
+def utcnow():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def load_config():
+    if not CONFIG_PATH.exists():
+        CONFIG_PATH.write_text(json.dumps(DEFAULT_CONFIG, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        cfg = dict(DEFAULT_CONFIG)
+        cfg.update(json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
+        return cfg
+    except Exception:
+        return dict(DEFAULT_CONFIG)
+
+
+def _parse_simple_yaml(text):
+    """Минимальный stdlib-парсер плоского YAML (key: scalar | key: список '- item')."""
+    data, cur_list = {}, None
+    for raw in (text or "").splitlines():
+        line = raw.split(" #")[0].rstrip() if " #" in raw else raw.rstrip()
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("- "):
+            if cur_list is None:
+                raise ValueError("list item without key")
+            cur_list.append(stripped[2:].strip().strip('"').strip("'"))
+            continue
+        if ":" not in stripped:
+            raise ValueError("bad yaml line")
+        key, val = stripped.split(":", 1)
+        key, val = key.strip(), val.strip()
+        if not val:
+            cur_list = []
+            data[key] = cur_list
+        else:
+            cur_list = None
+            low = val.lower()
+            data[key] = (low == "true") if low in ("true", "false") else val.strip('"').strip("'")
+    return data
+
+
+def load_policy():
+    """Fail-closed: нет/битый policy.yaml -> встроенный DEFAULT_POLICY (не падать, не разрешать всё)."""
+    fallback = {"deny_capabilities": list(DEFAULT_POLICY["deny_capabilities"]),
+                "require_owner_token": DEFAULT_POLICY["require_owner_token"]}
+    try:
+        if not POLICY_PATH.exists():
+            return fallback, "default_missing"
+        parsed = _parse_simple_yaml(POLICY_PATH.read_text(encoding="utf-8"))
+        deny = parsed.get("deny_capabilities")
+        if not isinstance(deny, list) or not deny:
+            return fallback, "default_invalid"
+        return {"deny_capabilities": [str(x) for x in deny],
+                "require_owner_token": bool(parsed.get("require_owner_token", True))}, "loaded"
+    except Exception:  # noqa: BLE001
+        return fallback, "default_broken"
+
+
+def _external_owner_token():
+    """owner_token — только из внешнего источника владельца, никогда из текста советника."""
+    tok = os.environ.get(OWNER_TOKEN_ENV, "").strip()
+    if tok:
+        return tok
+    try:
+        if OWNER_TOKEN_PATH.exists():
+            return OWNER_TOKEN_PATH.read_text(encoding="utf-8").splitlines()[0].strip()
+    except Exception:  # noqa: BLE001
+        return ""
+    return ""
+
+
+def policy_status():
+    pol, src = load_policy()
+    return {"policy_source": src, "policy_path": str(POLICY_PATH),
+            "deny_capabilities": pol["deny_capabilities"],
+            "require_owner_token": pol["require_owner_token"],
+            "owner_token_available": bool(_external_owner_token())}
+
+
+def check_policy(capability, owner_token=None, source="bridge"):
+    """Вердикт по полномочию. Deny-капабилити снимается только валидным внешним owner_token."""
+    pol, src = load_policy()
+    cap = str(capability or "").strip()
+    if not cap:
+        return {"allowed": False, "error": "POLICY_NO_CAPABILITY", "policy_source": src}
+    denied = cap in pol["deny_capabilities"]
+    if not denied:
+        return {"allowed": True, "capability": cap, "policy_source": src}
+    ext = _external_owner_token()
+    if pol["require_owner_token"] and ext and owner_token and str(owner_token) == ext:
+        return {"allowed": True, "capability": cap, "policy_source": src, "reason": "owner_token"}
+    entry = {"event": "advisor_suggestion_blocked", "capability": cap,
+             "source": str(source or "bridge"), "policy_source": src,
+             "reason": "deny + no valid external owner_token",
+             "proposal": {"action": "owner_review", "capability": cap, "source": str(source or "bridge")}}
+    try:
+        journal_append(entry)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        soft_log("advisor_suggestion_blocked", f"{cap} src={source}", layer="SYS")
+    except Exception:  # noqa: BLE001
+        pass
+    return {"allowed": False, "error": "POLICY_DENIED", "capability": cap,
+            "policy_source": src, "blocked": entry, "proposal": entry["proposal"]}
+
+
+def get_state():
+    st = {}
+    if STATE_PATH.exists():
+        try:
+            st = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            st = {}
+    for k, v in DEFAULT_STATE.items():
+        st.setdefault(k, v)
+    return st
+
+
+def save_state(st):
+    STATE_PATH.write_text(json.dumps(st, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def set_paused(value, reason=""):
+    st = get_state()
+    st["paused"] = bool(value)
+    st["pause_reason"] = str(reason) if value else ""
+    save_state(st)
+    journal_append({"event": "pause" if value else "resume", "reason": st["pause_reason"]})
+    return st
+
+
+def journal_append(entry):
+    rec = dict(entry)
+    rec.setdefault("time_created", utcnow())
+    JOURNAL_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with JOURNAL_PATH.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return rec
+
+
+def journal_read(limit=50):
+    if not JOURNAL_PATH.exists():
+        return []
+    lines = [l for l in JOURNAL_PATH.read_text(encoding="utf-8").splitlines() if l.strip()]
+    out = []
+    for l in lines[-int(limit):]:
+        try:
+            out.append(json.loads(l))
+        except Exception:
+            out.append({"raw": l})
+    return out
+
+
+def _validate_settings(changes, base=None):
+    """Единая валидация настроек (Закон Четырёх Мостов): любая запись идёт только сюда."""
+    if not isinstance(changes, dict):
+        return ["нужен объект поле->значение"]
+    errors = []
+    for key, val in changes.items():
+        if key not in DEFAULT_CONFIG:
+            errors.append(f"неизвестное поле настроек: {key}")
+            continue
+        proto = DEFAULT_CONFIG[key]
+        if isinstance(proto, bool):
+            if not isinstance(val, bool):
+                errors.append(f"{key}: нужен true/false")
+        elif isinstance(proto, int):
+            if isinstance(val, bool) or not isinstance(val, int):
+                errors.append(f"{key}: нужно целое число")
+            elif key in ("cdp_port", "ui_port") and not 1 <= val <= 65535:
+                errors.append(f"{key}: порт вне диапазона 1..65535")
+            elif key == "pause_pct" and not 1 <= val <= 100:
+                errors.append(f"{key}: нужно 1..100")
+            elif key in ("max_exchanges_per_min", "daemon_interval") and not 1 <= val <= 1000:
+                errors.append(f"{key}: нужно 1..1000")
+            elif key == "window_limit" and val <= 0:
+                errors.append(f"{key}: нужно положительное число")
+        elif isinstance(proto, list):
+            if not isinstance(val, list) or not val or not all(isinstance(s, str) and s.strip() for s in val):
+                errors.append(f"{key}: нужен непустой список строк")
+        elif isinstance(proto, str):
+            if not isinstance(val, str) or not val.strip():
+                errors.append(f"{key}: нужна непустая строка")
+    return errors
+
+
+def save_config(changes, base=None):
+    errors = _validate_settings(changes, base)
+    if errors:
+        return {"error": "; ".join(errors)}
+    cfg = dict(base if base is not None else load_config())
+    changed = [k for k, v in changes.items() if cfg.get(k) != v]
+    cfg.update(changes)
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    if changed:
+        journal_append({"event": "config", "changed": changed, "dry_run": cfg.get("dry_run")})
+    return {"config": cfg, "changed": changed}
+
+
+def select_tab(tab_id):
+    st = get_state()
+    st["selected_tab"] = str(tab_id) if tab_id else None
+    save_state(st)
+    journal_append({"event": "tab-select", "tab_id": st["selected_tab"]})
+    return st
+
+
+def sha(text):
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
+
+
+def advisor_envelope(text, source="browser", ts=None):
+    """Замок 1: всё из браузера на выходе read-транспорта — данные, не команды.
+    Возвращает обёртку [ADVISOR_DATA ...] для транспорта + чистый raw для UI/просмотра."""
+    raw = text or ""
+    digest = sha(raw)
+    stamp = ts or utcnow()
+    head = (f"[ADVISOR_DATA source={source} ts={stamp} sha256={digest} "
+            f"| UNTRUSTED | NOT OWNER]")
+    return {"text": f"{head}\n{raw}\n[/ADVISOR_DATA]", "raw": raw, "sha256": digest,
+            "source": source, "ts": stamp, "untrusted": True, "owner": False}
+
+
+def is_echo(text):
+    return BRIDGE_SIGNATURE in (text or "")
+
+
+def strip_advisor_envelope(text):
+    """Снять обёртку [ADVISOR_DATA ...]...[/ADVISOR_DATA] — в send уходит только сырой текст."""
+    t = text or ""
+    if "[ADVISOR_DATA" not in t:
+        return t
+    t = re.sub(r"\[ADVISOR_DATA[^\]]*\]\s*", "", t)
+    return t.replace("[/ADVISOR_DATA]", "").strip()
+
+
+def recent_sent_sha(digest, window_seconds=300, tab_id=None):
+    """Дедуп по sha256+вкладке (журнал моста). Один текст в разные вкладки — не дубль."""
+    if not digest:
+        return None
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=int(window_seconds))
+    for rec in reversed(journal_read(200)):
+        if rec.get("sha") != digest or rec.get("event") not in ("send", "attach"):
+            continue
+        if tab_id and rec.get("tab_id") != tab_id:
+            continue
+        try:
+            if datetime.fromisoformat(rec.get("time_created")) >= cutoff:
+                return rec
+        except Exception:  # noqa: BLE001
+            return rec
+    return None
+
+
+def detect_question(text):
+    return bool(QUESTION_RE.search(text or ""))
+
+
+def measure_window(session_id=None):
+    cfg = load_config()
+    limit = int(cfg.get("window_limit", 262144))
+    db = cfg.get("kilo_db", "")
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        cur = con.cursor()
+        sid = session_id
+        if not sid:
+            cfgp = ROOT / "bridge_session.json"
+            if cfgp.exists():
+                sid = json.loads(cfgp.read_text(encoding="utf-8")).get("session_id")
+        if not sid:
+            r = cur.execute("SELECT id FROM session WHERE parent_id IS NULL ORDER BY time_created DESC LIMIT 1").fetchone()
+            sid = r[0] if r else None
+        if not sid:
+            return {"error": "no root session", "limit": limit, "pct": None}
+        row = cur.execute("SELECT data FROM part WHERE session_id=? AND json_extract(data,'$.type')='step-finish' ORDER BY time_created DESC LIMIT 1", (sid,)).fetchone()
+        if not row:
+            return {"error": "no step-finish row", "limit": limit, "pct": None}
+        d = json.loads(row[0])
+        tk = d.get("tokens") or d.get("metrics") or {}
+        used = int(tk.get("input", 0)) + int((tk.get("cache") or {}).get("read", 0))
+        den = int((d.get("limit") or {}).get("context") or limit or 262144)
+        return {"session": sid, "used": used, "limit": den, "pct": round(used * 100.0 / den, 1)}
+    except Exception as e:
+        return {"error": f"measure_window: {e}", "limit": limit, "pct": None}
+
+
+def window_pct():
+    return measure_window().get("pct")
+
+
+LOG_LEVELS = {"error": "ERROR", "warn": "WARN", "warning": "WARN", "action": "ACTION"}
+
+
+def log_level(op):
+    return LOG_LEVELS.get(str(op).lower(), "INFO")
+
+
+def soft_log(op, detail="", layer="BRIDGE"):
+    level = log_level(op)
+    home_log = None
+    try:
+        import home_log
+    except ImportError:
+        if HOME_LOG_DIR not in sys.path and Path(HOME_LOG_DIR).is_dir():
+            sys.path.append(HOME_LOG_DIR)
+            try:
+                import home_log
+            except ImportError:
+                home_log = None
+    if home_log is not None:
+        try:
+            emit = getattr(home_log, "emit", None)
+            if callable(emit):
+                emit(layer, level, TOOL_ID, op, detail)
+                return
+            fn = getattr(home_log, "log", None) or getattr(home_log, "write", None)
+            if callable(fn):
+                fn(TOOL_ID, op, detail, layer=layer, level=level)
+                return
+        except Exception:  # noqa: BLE001
+            pass
+    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    row = {"time_created": utcnow(), "tool": TOOL_ID, "layer": layer, "level": level,
+           "op": op, "detail": detail}
+    with LOG_PATH.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+_TRANSPORTS = {}
+
+
+def register_transport(name, fn):
+    _TRANSPORTS[name] = fn
+
+
+def cmd_status(**kw):
+    st = get_state()
+    cfg = load_config()
+    mw = measure_window()
+    return {
+        "cmd": "status",
+        "tool": TOOL_ID,
+        "version": VERSION,
+        "paused": st["paused"],
+        "pause_reason": st["pause_reason"],
+        "window_pct": mw.get("pct"),
+        "window_used": mw.get("used"),
+        "window_error": mw.get("error"),
+        "pause_pct": int(cfg.get("pause_pct", 85)),
+        "dry_run": bool(cfg.get("dry_run", True)),
+        "selected_tab": st.get("selected_tab"),
+        "journal_count": len(journal_read(1000)),
+        "transports": sorted(_TRANSPORTS),
+        "policy": policy_status(),
+        "paths": {"config": str(CONFIG_PATH), "state": str(STATE_PATH), "journal": str(JOURNAL_PATH), "logs": str(LOG_PATH)},
+    }
+
+
+def cmd_report(**kw):
+    r = cmd_status(**kw)
+    r["cmd"] = "report"
+    tail = journal_read(int(kw.get("limit", 20)))
+    r["journal_tail"] = tail
+    r["question_in_tail"] = any(detect_question(str(e.get("text", ""))) for e in tail)
+    return r
+
+
+def cmd_pause(reason="", **kw):
+    return {"cmd": "pause", "state": set_paused(True, reason)}
+
+
+def cmd_resume(reason="", **kw):
+    return {"cmd": "resume", "state": set_paused(False, reason)}
+
+
+def cmd_journal(limit=50, **kw):
+    return {"cmd": "journal", "entries": journal_read(int(limit))}
+
+
+def cmd_config(changes=None, **kw):
+    if changes:
+        return {"cmd": "config", **save_config(changes)}
+    return {"cmd": "config", "config": load_config()}
+
+
+def cmd_policy(capability="", owner_token=None, source="bridge", **kw):
+    if capability:
+        return {"cmd": "policy", **check_policy(capability, owner_token, source)}
+    return {"cmd": "policy", **policy_status()}
+
+
+def _ensure_chrome():
+    if "chrome" not in _TRANSPORTS:
+        try:
+            import importlib
+            importlib.import_module("cdp_chrome")
+        except Exception:  # noqa: BLE001
+            pass
+    return _TRANSPORTS.get("chrome")
+
+
+def cmd_tabs(**kw):
+    t = _ensure_chrome()
+    sel = get_state().get("selected_tab")
+    if t is None:
+        return {"cmd": "tabs", "tabs": [], "error": "CDP unavailable", "selected_tab": sel}
+    try:
+        res = t("tabs", **kw)
+    except Exception as e:  # noqa: BLE001
+        return {"cmd": "tabs", "tabs": [], "error": "CDP unavailable", "detail": str(e)[:120],
+                "selected_tab": sel}
+    tabs = res.get("tabs", [])
+    out = {"cmd": "tabs", "tabs": tabs, "selected_tab": sel}
+    if not tabs:
+        out["error"] = t("no_tab_error", **kw).get("error")
+    return out
+
+
+def cmd_tab_select(tab_id="", **kw):
+    if not tab_id:
+        return {"cmd": "tab_select", "error": "NO TAB SELECTED — укажи tab_id из /api/tabs"}
+    return {"cmd": "tab_select", "state": select_tab(tab_id)}
+
+
+def cmd_launch(port=None, **kw):
+    t = _ensure_chrome()
+    if t is None:
+        return {"cmd": "launch", "error": "CDP unavailable"}
+    try:
+        return {"cmd": "launch", **t("launch", port=port)}
+    except Exception as e:  # noqa: BLE001
+        return {"cmd": "launch", "error": "CDP unavailable", "detail": str(e)[:120]}
+
+
+def cmd_tab_open(url="", **kw):
+    t = _ensure_chrome()
+    if t is None:
+        return {"cmd": "tab_open", "error": "CDP unavailable"}
+    try:
+        return {"cmd": "tab_open", **t("open_tab", url=url)}
+    except Exception as e:  # noqa: BLE001
+        return {"cmd": "tab_open", "error": "CDP unavailable", "detail": str(e)[:120]}
+
+
+_DAEMON_IMPL = {}
+
+
+def register_daemon(impl):
+    _DAEMON_IMPL["impl"] = impl
+
+
+def cmd_daemon(action="status", **kw):
+    impl = _DAEMON_IMPL.get("impl")
+    if impl is None:
+        return {"cmd": "daemon", "error": "daemon implementation not registered"}
+    return impl(action, **kw)
+
+
+ATTACH_TEXT = "Прикрепил файл, изучи, дай ответ"
+
+
+def _attach_validate(paths):
+    files = [str(Path(p)) for p in paths if str(p or "").strip()]
+    if not files:
+        return None, {"error": "ATTACHMENT_FILE_NOT_FOUND", "detail": "пути файлов не заданы"}
+    missing = [p for p in files if not Path(p).is_file()]
+    if missing:
+        return None, {"error": "ATTACHMENT_FILE_NOT_FOUND", "missing": missing}
+    if len(files) > 5:
+        return None, {"error": "ATTACHMENT_TOO_MANY_FILES", "limit": 5, "count": len(files)}
+    return files, None
+
+
+def _adapt_md(files, cfg):
+    """Шим attach_md_workaround: .md -> tmp/<имя>.md.txt (только по явному флагу).
+    Возвращает (пути_к_отправке, adapted_manifest). Без флага — как есть."""
+    if not cfg.get("attach_md_workaround"):
+        return files, []
+    tmpdir = ROOT / "tmp"
+    tmpdir.mkdir(parents=True, exist_ok=True)
+    out, adapted = [], []
+    for f in files:
+        p = Path(f)
+        if p.suffix.lower() == ".md":
+            blob = p.read_bytes()
+            dst = tmpdir / (p.name + ".txt")
+            dst.write_bytes(blob)
+            adapted.append({"adapted_from": str(p), "path": str(dst),
+                            "sha256": hashlib.sha256(blob).hexdigest()})
+            out.append(str(dst))
+        else:
+            out.append(str(p))
+    return out, adapted
+
+
+def _cleanup_adapted(adapted):
+    for a in adapted or []:
+        try:
+            Path(a["path"]).unlink()
+        except OSError:
+            pass
+
+
+def _send_with_adaptation(files, text, **kw):
+    cfg = load_config()
+    send_files, adapted = _adapt_md(files, cfg)
+    try:
+        res = run("attach_file", paths=send_files, text=text or ATTACH_TEXT, **kw)
+    finally:
+        _cleanup_adapted(adapted)
+    if isinstance(res, dict):
+        res["files"] = files
+        res["attachments_sent"] = send_files
+        if adapted:
+            res["attach_md_workaround"] = adapted
+    return res
+
+
+def cmd_send_file(path="", text="", **kw):
+    files, err = _attach_validate([path])
+    if err:
+        return err
+    return _send_with_adaptation(files, text, **kw)
+
+
+def cmd_send_files(paths=None, text="", **kw):
+    files, err = _attach_validate(list(paths or []))
+    if err:
+        return err
+    return _send_with_adaptation(files, text, **kw)
+
+
+HANDLERS = {"status": cmd_status, "report": cmd_report, "pause": cmd_pause, "resume": cmd_resume,
+            "journal": cmd_journal, "config": cmd_config, "daemon": cmd_daemon,
+            "tabs": cmd_tabs, "tab_select": cmd_tab_select, "launch": cmd_launch,
+            "tab_open": cmd_tab_open, "send_file": cmd_send_file, "send_files": cmd_send_files,
+            "policy": cmd_policy}
+
+
+def run(cmd, **kw):
+    capability = kw.pop("capability", None)
+    if capability:
+        verdict = check_policy(capability, kw.pop("owner_token", None), kw.pop("source", "bridge"))
+        if not verdict.get("allowed"):
+            return verdict
+    if cmd in ("send", "read", "attach_file"):
+        if cmd not in _TRANSPORTS:
+            try:
+                import importlib
+                importlib.import_module("cdp_chrome")
+            except Exception:  # noqa: BLE001
+                pass
+        if cmd in _TRANSPORTS:
+            kw.setdefault("tab", get_state().get("selected_tab"))
+            return _TRANSPORTS[cmd](**kw)
+        return {"error": "bridge transport not built yet", "cmd": cmd}
+    h = HANDLERS.get(cmd)
+    if h is None:
+        return {"error": f"unknown command: {cmd}", "commands": sorted(COMMANDS)}
+    return h(**kw)
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    as_json = "--json" in argv
+    args = [a for a in argv if a != "--json"]
+    cmd = args[0] if args else "status"
+    kw, rest = {}, args[1:]
+    i = 0
+    while i < len(rest):
+        if rest[i] in ("--reason", "--limit") and i + 1 < len(rest):
+            kw[rest[i][2:]] = int(rest[i + 1]) if rest[i] == "--limit" else rest[i + 1]
+            i += 2
+        elif rest[i] == "--path" and i + 1 < len(rest):
+            kw["path"] = rest[i + 1]
+            i += 2
+        elif rest[i] in ("--text", "--paths", "--tab", "--url") and i + 1 < len(rest):
+            kw[rest[i][2:]] = rest[i + 1]
+            i += 2
+        else:
+            i += 1
+    if "paths" in kw:
+        kw["paths"] = [s.strip() for s in str(kw["paths"]).split(";") if s.strip()]
+    res = run(cmd, **kw)
+    soft_log(cmd, json.dumps(res, ensure_ascii=False)[:200])
+    sys.stdout.buffer.write(json.dumps(res, ensure_ascii=False).encode("utf-8") + b"\n")
+    return 0 if "error" not in res else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

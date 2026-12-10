@@ -1,0 +1,204 @@
+# -*- coding: utf-8 -*-
+r"""bridge_api_adapter.py — файловый API-мост chrome_kilo_bridge по формату дома.
+Формат сверен с эталонами D:\AI\tools\llm_router\llm_router_api.py и
+llm_router_api_adapter.py (только чтение, не правка): api\in\*.json -> api\out\*.json,
+схема + poll + ротация out. У каждой команды tool.json есть handler; handler'ы вызывают
+только bridge_core.run — дублирования логики нет.
+Запуск (батник-сервер): python -X utf8 bridge_api_adapter.py
+"""
+import json
+import os
+import sys
+import time
+
+import bridge_core
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+try:
+    import kilo_bridge  # noqa: F401
+    import cdp_chrome  # noqa: F401
+    import bridge_daemon  # noqa: F401  суточный сторож (регистрация impl)
+except Exception as exc:  # noqa: BLE001
+    TRANSPORT_ERROR = str(exc)[:150]
+else:
+    TRANSPORT_ERROR = ""
+
+
+class FileApi:
+    def __init__(self, base_dir=None):
+        self.base = base_dir or HERE
+        self.in_dir = os.path.join(self.base, "api", "in")
+        self.out_dir = os.path.join(self.base, "api", "out")
+        self.settings_path = os.path.join(self.base, "config.json")
+        self.journal = os.path.join(self.out_dir, "_api_journal.log")
+        self.poll = 0.02
+        self.keep_out = 200
+        self.commands = {}
+        for d in (self.in_dir, self.out_dir):
+            os.makedirs(d, exist_ok=True)
+
+    def register(self, cmd, handler, read=True):
+        self.commands[cmd] = (handler, read)
+
+    def schema(self):
+        out = {"ok": True, "program": bridge_core.TOOL_ID, "commands":
+               [{"cmd": "schema", "read": True}] +
+               [{"cmd": k, "read": r} for k, (h, r) in self.commands.items()]}
+        if TRANSPORT_ERROR:
+            out["transport_error"] = TRANSPORT_ERROR
+        return out
+
+    def clean_api(self):
+        for d in (self.in_dir, self.out_dir):
+            for f in os.listdir(d):
+                if f.endswith(".json"):
+                    try:
+                        os.remove(os.path.join(d, f))
+                    except OSError:
+                        pass
+
+    def log(self, line):
+        try:
+            with open(self.journal, "a", encoding="utf-8") as fh:
+                fh.write("[%s] %s\n" % (time.strftime("%H:%M:%S"), line))
+        except OSError:
+            pass
+
+    def _answer(self, fname, obj):
+        tmp = os.path.join(self.out_dir, fname + ".tmp")
+        try:
+            with open(tmp, "w", encoding="utf-8", newline="") as fh:
+                json.dump(obj, fh, ensure_ascii=False)
+            os.replace(tmp, os.path.join(self.out_dir, fname + ".json"))
+        except OSError as exc:
+            self.log("answer fail %s: %s" % (fname, exc))
+
+    def _rotate_out(self):
+        files = [f for f in os.listdir(self.out_dir) if f.endswith(".json")]
+        if len(files) <= self.keep_out:
+            return
+        files.sort(key=lambda f: os.path.getmtime(os.path.join(self.out_dir, f)))
+        for f in files[:len(files) - self.keep_out]:
+            try:
+                os.remove(os.path.join(self.out_dir, f))
+            except OSError:
+                pass
+
+    def poll_once(self):
+        processed = 0
+        for fname in sorted(os.listdir(self.in_dir)):
+            if not fname.endswith(".json"):
+                continue
+            path = os.path.join(self.in_dir, fname)
+            try:
+                cmd = json.load(open(path, encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                self._answer(fname[:-5], {"ok": False, "error": "bad json: %s" % str(exc)[:150]})
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+                processed += 1
+                continue
+            name = fname[:-5]
+            obj = cmd if isinstance(cmd, dict) else {}
+            if name == "schema":
+                answer = self.schema()
+            else:
+                entry = self.commands.get(name)
+                if entry is None:
+                    answer = {"ok": False, "error": "unknown command: %s" % name,
+                              "commands": sorted(self.commands)}
+                else:
+                    try:
+                        answer = entry[0](obj)
+                    except Exception as exc:  # noqa: BLE001
+                        answer = {"ok": False, "error": "handler: %s" % str(exc)[:150]}
+            self.log("%s -> %s" % (name, json.dumps(answer, ensure_ascii=False)[:200]))
+            self._answer(name, answer)
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            processed += 1
+        self._rotate_out()
+        return processed
+
+
+def okwrap(res):
+    res = res if isinstance(res, dict) else {"result": res}
+    return {"ok": "error" not in res, **res}
+
+
+def h_status(cmd):
+    return okwrap(bridge_core.run("status"))
+
+def h_send(cmd):
+    return okwrap(bridge_core.run("send", text=str(cmd.get("text") or "")))
+
+def h_read(cmd):
+    return okwrap(bridge_core.run("read"))
+
+def h_pause(cmd):
+    return okwrap(bridge_core.run("pause", reason=str(cmd.get("reason") or "api")))
+
+def h_resume(cmd):
+    return okwrap(bridge_core.run("resume", reason=str(cmd.get("reason") or "api")))
+
+def h_report(cmd):
+    return okwrap(bridge_core.run("report", limit=int(cmd.get("limit") or 20)))
+
+def h_journal(cmd):
+    return okwrap(bridge_core.run("journal", limit=int(cmd.get("limit") or 50)))
+
+def h_config(cmd):
+    return okwrap(bridge_core.run("config", changes=cmd.get("changes") or None))
+
+def h_daemon(cmd):
+    return okwrap(bridge_core.run("daemon", action=str(cmd.get("action") or "status")))
+
+def h_tabs(cmd):
+    return okwrap(bridge_core.run("tabs"))
+
+def h_tab_select(cmd):
+    return okwrap(bridge_core.run("tab_select", tab_id=str(cmd.get("tab_id") or "")))
+
+def h_launch(cmd):
+    return okwrap(bridge_core.run("launch", port=cmd.get("port"), profile_mode=cmd.get("profile_mode")))
+
+def h_tab_open(cmd):
+    return okwrap(bridge_core.run("tab_open", url=str(cmd.get("url") or "")))
+
+
+def build_api():
+    api = FileApi()
+    global API
+    API = api
+    api.register("status", h_status, read=True)
+    api.register("read", h_read, read=True)
+    api.register("report", h_report, read=True)
+    api.register("journal", h_journal, read=True)
+    api.register("send", h_send, read=False)
+    api.register("pause", h_pause, read=False)
+    api.register("resume", h_resume, read=False)
+    api.register("config", h_config, read=False)
+    api.register("daemon", h_daemon, read=False)
+    api.register("tabs", h_tabs, read=True)
+    api.register("tab_select", h_tab_select, read=False)
+    api.register("launch", h_launch, read=False)
+    api.register("tab_open", h_tab_open, read=False)
+    return api
+
+
+API = build_api()
+
+if __name__ == "__main__":
+    sys.stdout.buffer.write(("[bridge_api_adapter] сервер файлового API: %s (%d команд)\n"
+                             % (API.in_dir, len(API.commands))).encode("utf-8"))
+    try:
+        while True:
+            API.poll_once()
+            time.sleep(API.poll)
+    except KeyboardInterrupt:
+        pass

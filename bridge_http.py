@@ -1,0 +1,221 @@
+# -*- coding: utf-8 -*-
+r"""HTTP-мост chrome_kilo_bridge: 127.0.0.1:11520 (ThreadingHTTPServer).
+Все эндпоинты -> bridge_core.run; /api/tabs -> движок (транспорт chrome), без Chrome —
+"CDP unavailable", не падать; GET / -> ui/index.html, GET /app.js -> ui/app.js; CORS.
+E5: /api/config (только через bridge_core.save_config), /api/chrome/launch,
+/api/tabs/select, /api/daemon/start|stop|status (сушит E4-логику bridge_daemon.tick,
+в dry-run — симуляция тиков). Логика не дублируется.
+Запуск: python -X utf8 bridge_http.py [port]
+"""
+import json
+import sys
+import threading
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import bridge_core
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    import kilo_bridge  # noqa: F401
+    import cdp_chrome
+except Exception:  # noqa: BLE001
+    cdp_chrome = None
+try:
+    import bridge_daemon
+except Exception:  # noqa: BLE001
+    bridge_daemon = None
+
+UI_PATH = bridge_core.ROOT / "ui" / "index.html"
+UI_JS_PATH = bridge_core.ROOT / "ui" / "app.js"
+PLACEHOLDER = ('<!doctype html><html lang="ru"><head><meta charset="utf-8">'
+               '<title>chrome_kilo_bridge — пульт (E5)</title></head>'
+               '<body><h1>МОСТ CHROME↔KILO</h1><p>placeholder E5 — UI заполнит E5.</p></body></html>')
+
+POST_ROUTES = {"send": "send", "read": "read", "send_file": "send_file", "send_files": "send_files", "pause": "pause", "resume": "resume",
+               "report": "report", "journal": "journal", "status": "status",
+               "config": "config", "daemon": "daemon", "tabs": "tabs",
+               "tabs/select": "tab_select", "tabs/open": "tab_open",
+               "chrome/launch": "launch",
+               "daemon/start": "daemon", "daemon/stop": "daemon"}
+
+
+def build_kwargs(cmd, seg, body):
+    kw = {}
+    if cmd == "config":
+        kw["changes"] = body
+    elif cmd == "daemon":
+        kw["action"] = {"daemon/start": "start", "daemon/stop": "stop"}.get(seg, str(body.get("action") or "status"))
+        if body.get("dry_run") is not None:
+            kw["dry_run"] = bool(body["dry_run"])
+        if body.get("interval"):
+            kw["interval"] = int(body["interval"])
+    elif cmd == "tab_select":
+        kw["tab_id"] = str(body.get("tab_id") or "")
+    elif cmd == "launch":
+        kw["port"] = body.get("port")
+        kw["profile_mode"] = body.get("profile_mode")
+    elif cmd == "tab_open":
+        kw["url"] = str(body.get("url") or "")
+    elif cmd == "send":
+        kw["text"] = str(body.get("text") or "")
+    elif cmd == "send_file":
+        kw["path"] = str(body.get("path") or "")
+    elif cmd == "send_files":
+        raw = body.get("paths") or body.get("path") or []
+        if isinstance(raw, str):
+            kw["paths"] = [p.strip() for p in raw.split(";") if p.strip()]
+        else:
+            kw["paths"] = [str(p) for p in raw if str(p).strip()]
+        kw["text"] = str(body.get("text") or "")
+    elif cmd in ("pause", "resume"):
+        kw["reason"] = str(body.get("reason") or "")
+    elif cmd in ("report", "journal"):
+        kw["limit"] = int(body.get("limit") or 20)
+    return kw
+
+
+def api_tabs():
+    return safe_run("tabs")
+
+
+def safe_run(cmd, **kw):
+    try:
+        res = bridge_core.run(cmd, **kw)
+    except Exception as exc:  # noqa: BLE001
+        bridge_core.soft_log("error", f"{cmd}: {exc}")
+        return {"error": f"internal: {exc}", "cmd": cmd}
+    return res if isinstance(res, dict) else {"result": res}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _cors(self):
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+
+    def _reply(self, body, code=200, ctype="application/json; charset=utf-8"):
+        raw = body.encode("utf-8")
+        self.send_response(code)
+        self._cors()
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _json(self, obj, code=200):
+        self._reply(json.dumps(obj, ensure_ascii=False), code)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self._cors()
+        self.end_headers()
+
+    def _res(self, res, key="result"):
+        self._json({"ok": "error" not in res, key: res})
+
+    def do_GET(self):
+        try:
+            self._handle_get()
+        except Exception as exc:  # noqa: BLE001
+            bridge_core.soft_log("error", f"GET {self.path}: {exc}")
+            self._json({"ok": False, "error": f"internal: {exc}"}, 500)
+
+    def _handle_get(self):
+        u = urlparse(self.path)
+        path = u.path.rstrip("/") or "/"
+        q = parse_qs(u.query)
+        if path == "/favicon.ico":
+            self.send_response(204)
+            self._cors()
+            self.end_headers()
+        elif path == "/api/status":
+            self._res(safe_run("status"), "status")
+        elif path == "/api/read":
+            self._res(safe_run("read"))
+        elif path == "/api/report":
+            self._res(safe_run("report", limit=int((q.get("limit") or [20])[0])))
+        elif path == "/api/journal":
+            self._res(safe_run("journal", limit=int((q.get("limit") or [50])[0])))
+        elif path == "/api/config":
+            self._res(safe_run("config"))
+        elif path == "/api/policy":
+            self._res(safe_run("policy"))
+        elif path == "/api/daemon":
+            self._res(safe_run("daemon", action="status"))
+        elif path == "/api/tabs":
+            self._res(api_tabs())
+        elif path in ("/app.js", "/ui/app.js"):
+            if UI_JS_PATH.exists():
+                self._reply(UI_JS_PATH.read_text(encoding="utf-8"), ctype="application/javascript; charset=utf-8")
+            else:
+                self._json({"ok": False, "error": "ui/app.js не найден"}, 404)
+        elif path in ("/", "/index.html"):
+            if UI_PATH.exists():
+                self._reply(UI_PATH.read_text(encoding="utf-8"), ctype="text/html; charset=utf-8")
+            else:
+                self._reply(PLACEHOLDER, ctype="text/html; charset=utf-8")
+        else:
+            self._json({"ok": False, "error": f"unknown endpoint: {path}"}, 404)
+
+    def do_POST(self):
+        try:
+            self._handle_post()
+        except Exception as exc:  # noqa: BLE001
+            bridge_core.soft_log("error", f"POST {self.path}: {exc}")
+            self._json({"ok": False, "error": f"internal: {exc}"}, 500)
+
+    def _handle_post(self):
+        path = urlparse(self.path).path.rstrip("/")
+        seg = path[len("/api/"):] if path.startswith("/api/") else ""
+        cmd = POST_ROUTES.get(seg)
+        if cmd not in bridge_core.COMMANDS:
+            self._json({"ok": False, "error": f"unknown endpoint: {path}",
+                        "commands": sorted(bridge_core.COMMANDS)}, 404)
+            return
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(n).decode("utf-8") if n else ""
+            body = json.loads(raw) if raw else {}
+        except ValueError:
+            self._json({"ok": False, "error": 'нужен JSON body {"text":...}'}, 400)
+            return
+        if not isinstance(body, dict):
+            self._json({"ok": False, "error": "нужен JSON объект (не массив/строка)"}, 400)
+            return
+        if cmd == "send" and not str(body.get("text") or "").strip():
+            self._json({"ok": False, "error": 'нужен JSON body {"text":...}'}, 400)
+            return
+        if cmd == "send_files" and not (body.get("paths") or body.get("path")):
+            self._json({"ok": False, "error": 'нужен JSON body {"paths":[...]}'}, 400)
+            return
+        kw = build_kwargs(cmd, seg, body)
+        self._res(safe_run(cmd, **kw))
+
+    def log_message(self, fmt, *args):
+        bridge_core.soft_log("http", (fmt % args)[:200])
+
+
+def make_server(port=None):
+    p = int(port or bridge_core.load_config().get("ui_port", 11520))
+    return ThreadingHTTPServer(("127.0.0.1", p), Handler)
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    port = int(argv[0]) if argv else None
+    srv = make_server(port)
+    sys.stdout.buffer.write(f"[http] сервер на http://127.0.0.1:{srv.server_port}\n".encode("utf-8"))
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
