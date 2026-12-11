@@ -43,10 +43,13 @@ window.__kbMain = function (action, args) {
       const leaf = (zone && findLeaf(zone)) || findLeaf(document);
       if (!leaf) return { error: "NO_CHIP_LEAF", name: args.name, zone: zone ? zone.tagName.toLowerCase() + (zone.className ? "." + String(zone.className).trim().split(/\s+/)[0] : "") : null, file_inputs: document.querySelectorAll("input[type=file]").length };
       const chip = leaf.closest("[class]") || leaf.parentElement;
-      const btn = chip && (chip.querySelector("button, [role=button], svg") || chip);
-      if (!btn) return { error: "NO_CHIP_BUTTON", name: args.name };
+      const dump = chip ? [...chip.querySelectorAll("button,[role=button],[aria-label],svg")].slice(0, 8).map((e) => [e.tagName.toLowerCase(), e.getAttribute("aria-label") || e.getAttribute("title") || "", String(e.className || "").slice(0, 30)]) : null;
+      const label = (el) => /удал|remove|убрать/i.test((el.getAttribute("aria-label") || "") + " " + (el.getAttribute("title") || ""));
+      const all = chip ? [...chip.querySelectorAll("button,[role=button],[aria-label]")] : [];
+      const btn = all.find(label) || all.find((el) => el.tagName.toLowerCase() === "button") || (chip && chip.querySelector("button, [role=button], svg")) || chip;
+      if (!btn) return { error: "NO_CHIP_BUTTON", name: args.name, dump };
       btn.click();
-      return { ok: true, clicked: btn.tagName.toLowerCase(), name: args.name, leaf: leaf.tagName.toLowerCase() };
+      return { ok: true, clicked: btn.tagName.toLowerCase(), name: args.name, leaf: leaf.tagName.toLowerCase(), dump };
     }
 
     if (action === "dropData") {

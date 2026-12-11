@@ -247,7 +247,23 @@ async function execTask(task) {
 
   if (cmd === "chip_remove") {
     const pl = platform();
-    const res = await post("main", { action: "chipRemove", args: { name: task.payload.name, fileInput: pl && pl.file_input } });
+    const name = task.payload.name;
+    const findLeaf = () => [...document.querySelectorAll("*")].find((el) => {
+      const t = el.textContent.trim();
+      return (t === name || t.includes(name)) && !el.querySelector("*");
+    });
+    const leaf = findLeaf();
+    const chip = leaf ? (leaf.closest("button, [role=button]") || leaf.parentElement) : null;
+    if (chip) {
+      const r = chip.getBoundingClientRect();
+      await post("hover", { params: { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) } });
+      await new Promise((r2) => setTimeout(r2, 300));
+    }
+    const res = await post("main", { action: "chipRemove", args: { name: name, fileInput: pl && pl.file_input } });
+    await new Promise((r2) => setTimeout(r2, 200));
+    const still = !!findLeaf();
+    if (res) { res.hover = !!chip; res.removed = !still; }
+    if (res && res.ok && still) return { status: "error", payload: { error: "CHIP_STILL_PRESENT", clicked: res.clicked, name: name, dump: res.dump, hover: !!chip } };
     return { status: res && res.ok ? "ok" : "error", payload: res };
   }
 

@@ -77,7 +77,11 @@ async function trustedEvent(tabId, kind, params) {
       await chrome.debugger.sendCommand(target, "Page.enable");
       await chrome.debugger.sendCommand(target, "Page.setInterceptFileChooserDialog", { enabled: true });
     }
-    if (kind === "mouse" || kind === "click") {
+    if (kind === "hover") {
+      await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", {
+        type: "mouseMoved", x: params.x, y: params.y, button: "none", buttons: 0
+      });
+    } else if (kind === "mouse" || kind === "click") {
       await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", {
         type: "mouseMoved", x: params.x, y: params.y, button: "none", buttons: 0
       });
