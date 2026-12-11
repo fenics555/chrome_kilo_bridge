@@ -103,7 +103,9 @@ function findLeaf(fileName, input, button) {
 async function clickElement(el, via) {
   if (via === "debugger") {
     const r = el.getBoundingClientRect();
-    return post("click", { params: { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) } });
+    const resp = await post("click", { params: { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) } });
+    if (!resp || resp.ok === false) return { ok: false, error: "TRUSTED_CLICK_FAILED", detail: resp && resp.error };
+    return resp;
   }
   el.click();
   return { ok: true };
@@ -157,7 +159,8 @@ async function execTask(task) {
     if (pl.entry) {
       const entry = firstMatch([pl.entry]);
       if (entry) {
-        await clickElement(entry, "debugger");
+        const c1 = await clickElement(entry, "debugger");
+        if (c1 && c1.ok === false) return { status: "error", payload: c1 };
         if (pl.menu_text) {
           const item = await waitText(pl.menu_item || "[role=menuitem]", pl.menu_text, 2500, 150);
           if (item) await clickElement(item, "debugger");
