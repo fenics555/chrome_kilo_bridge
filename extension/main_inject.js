@@ -42,6 +42,15 @@ window.__kbMain = function (action, args) {
       });
       const leaf = (zone && findLeaf(zone)) || findLeaf(document);
       if (!leaf) return { error: "NO_CHIP_LEAF", name: args.name, zone: zone ? zone.tagName.toLowerCase() + (zone.className ? "." + String(zone.className).trim().split(/\s+/)[0] : "") : null, file_inputs: document.querySelectorAll("input[type=file]").length };
+      const ariaNamed = (el) => {
+        const s = (el.getAttribute("aria-label") || "") + " " + (el.getAttribute("title") || "");
+        return /удал|remove|убрать/i.test(s) && s.includes(args.name);
+      };
+      const ariaBtn = [...document.querySelectorAll("[aria-label],[title]")].find((el) => ariaNamed(el) && el.offsetParent !== null);
+      if (ariaBtn) {
+        ariaBtn.click();
+        return { ok: true, clicked: ariaBtn.tagName.toLowerCase(), name: args.name, leaf: leaf.tagName.toLowerCase(), mode: "aria" };
+      }
       const chip = leaf.closest("[class]") || leaf.parentElement;
       const dump = chip ? [...chip.querySelectorAll("button,[role=button],[aria-label],svg")].slice(0, 8).map((e) => [e.tagName.toLowerCase(), e.getAttribute("aria-label") || e.getAttribute("title") || "", String(e.className || "").slice(0, 30)]) : null;
       const label = (el) => /удал|remove|убрать/i.test((el.getAttribute("aria-label") || "") + " " + (el.getAttribute("title") || ""));
