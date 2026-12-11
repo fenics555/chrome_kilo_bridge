@@ -30,6 +30,17 @@ function firstMatch(selectors) {
   return null;
 }
 
+// bounded-wait: меню/файловый input раскрывается с задержкой (Google AI Mode ~1.2–1.5 с).
+async function waitMatch(selectors, timeoutMs, stepMs) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const el = firstMatch(selectors);
+    if (el) return el;
+    if (Date.now() >= deadline) return null;
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+}
+
 function post(op, args) {
   return chrome.runtime.sendMessage({ op: op, ...args });
 }
@@ -142,8 +153,8 @@ async function execTask(task) {
         }
       }
     }
-    const input = firstMatch([pl.file_input]);
-    if (!input) return { status: "error", payload: { error: "ATTACHMENT_UNSUPPORTED", detail: "file_input не появился после меню" } };
+    const input = await waitMatch([pl.file_input], 2500, 150);
+    if (!input) return { status: "error", payload: { error: "ATTACHMENT_UNSUPPORTED", detail: "file_input не появился за 2.5 с после меню" } };
     const res = await post("main", { action: "setFiles", args: { selector: pl.file_input, files: task.payload.files } });
     if (res && res.error) return { status: "error", payload: res };
     const button = firstMatch(p.send_button_selectors);
