@@ -81,10 +81,7 @@ async function trustedEvent(tabId, kind, params) {
       await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", {
         type: "mouseMoved", x: params.x, y: params.y, button: "none", buttons: 0
       });
-    } else if (kind === "mouse" || kind === "click") {
-      await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", {
-        type: "mouseMoved", x: params.x, y: params.y, button: "none", buttons: 0
-      });
+    } else     if (kind === "mouse" || kind === "click") {
       for (const type of ["mousePressed", "mouseReleased"]) {
         await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", {
           type: type, x: params.x, y: params.y, button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1
