@@ -101,7 +101,8 @@ function findLeaf(fileName, input, button) {
   }
   if (!zone) return null;
   for (const el of zone.querySelectorAll("*")) {
-    if (el.textContent.trim() === fileName && !el.querySelector("*")) return el;
+    const t = el.textContent.trim();
+    if ((t === fileName || t.includes(fileName)) && !el.querySelector("*")) return el;
   }
   return null;
 }
