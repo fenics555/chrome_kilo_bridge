@@ -13,8 +13,8 @@
 ## Команды движка (одни для всех рук)
 
 `status`, `send`, `read`, `send_file`, `send_files`, `chip_remove`, `exec`, `pause`, `resume`,
-`report`, `journal`, `config`, `daemon`, `tabs`, `tab_select`, `tab_open`, `launch`,
-`policy` (+ служебный `ext_result` для расширения).
+`report`, `journal`, `config`, `daemon`, `tabs`, `tab_list`, `tab_select`, `tab_switch`,
+`tab_open`, `navigate`, `launch`, `policy` (+ служебный `ext_result` для расширения).
 
 ## Четыре моста (Закон №7)
 
@@ -69,6 +69,20 @@ Invoke-RestMethod -Uri "http://127.0.0.1:11520/api/exec" -Method Post `
   -Body '{"action":"query","selector":"textarea","limit":5}' -ContentType "application/json; charset=utf-8"
 python -X utf8 bridge_cli.py exec --action query --selector "textarea" --json
 ```
+
+## Вкладки и навигация (ext)
+
+| Команда | Что делает |
+|---|---|
+| `tab_list` | список вкладок Chrome: `tab_id/title/url/active/window_id` |
+| `tab_open {"url":…}` | новая вкладка с адресом |
+| `tab_switch {"tab_id":…}` | активирует вкладку и делает её целевой моста |
+| `navigate {"url":…, "tab_id"?:…}` | переход по адресу (без `tab_id` — целевая вкладка) |
+| `tab_select {"tab_id":…}` | только цель моста, без активации окна |
+
+Content script расширения стоит на `<all_urls>`, поэтому `exec` (query/click/hover/key) работает
+на любом http/https сайте; `chrome://`, магазин расширений и служебные страницы Chrome
+недоступны по собственной политике Chrome. История (`history`) не используется.
 
 ## Платформы
 

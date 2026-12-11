@@ -267,6 +267,12 @@ async function execTask(task) {
     return { status: res && res.ok ? "ok" : "error", payload: res };
   }
 
+  if (cmd === "tab_list" || cmd === "tab_open" || cmd === "tab_switch" || cmd === "navigate") {
+    const map = { tab_list: "list", tab_open: "open", tab_switch: "switch", navigate: "navigate" };
+    const res = await post("tabs", { action: map[cmd], params: { url: task.payload.url, tab_id: task.payload.tab_id, active: task.payload.active } });
+    return { status: res && res.ok ? "ok" : "error", payload: res };
+  }
+
   if (cmd === "exec") {
     const a = task.payload.args || {};
     const action = String(a.action || "");

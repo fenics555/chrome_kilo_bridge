@@ -110,6 +110,40 @@ async function trustedEvent(tabId, kind, params) {
   return { ok: true };
 }
 
+async function tabsOp(action, p) {
+  try {
+    if (action === "list") {
+      const tabs = await chrome.tabs.query({});
+      return { ok: true, tabs: tabs.map((t) => ({ tab_id: String(t.id), title: t.title || "", url: t.url || "",
+                                                  active: !!t.active, window_id: t.windowId })) };
+    }
+    if (action === "open") {
+      const url = p.url || "about:blank";
+      const t = await chrome.tabs.create({ url: url, active: p.active !== false });
+      return { ok: true, tab_id: String(t.id), url: t.url || url };
+    }
+    if (action === "switch") {
+      const id = Number(p.tab_id);
+      if (!id) return { ok: false, error: "NO_TAB_ID" };
+      await chrome.tabs.update(id, { active: true });
+      const t = await chrome.tabs.get(id);
+      if (t && t.windowId) await chrome.windows.update(t.windowId, { focused: true });
+      return { ok: true, tab_id: String(id), url: (t && t.url) || "" };
+    }
+    if (action === "navigate") {
+      const id = Number(p.tab_id);
+      if (!id) return { ok: false, error: "NO_TAB_ID" };
+      if (!p.url) return { ok: false, error: "NO_URL" };
+      await chrome.tabs.update(id, { url: p.url });
+      return { ok: true, tab_id: String(id), url: p.url };
+    }
+    return { ok: false, error: "BAD_ACTION", action: action };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     try {
@@ -123,6 +157,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         await chrome.tabs.update(sender.tab.id, { active: true });
         if (sender.tab.windowId) await chrome.windows.update(sender.tab.windowId, { focused: true });
         sendResponse({ ok: true });
+      } else if (msg.op === "tabs" && sender.tab) {
+        sendResponse(await tabsOp(msg.action, { ...(msg.params || {}), tab_id: (msg.params && msg.params.tab_id) || sender.tab.id }));
       } else if ((msg.op === "click" || msg.op === "drag" || msg.op === "key" || msg.op === "hover") && sender.tab) {
         sendResponse(await trustedEvent(sender.tab.id, msg.op, msg.params || {}));
       } else {

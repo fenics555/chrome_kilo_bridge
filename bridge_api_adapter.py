@@ -171,6 +171,15 @@ def h_launch(cmd):
 def h_tab_open(cmd):
     return okwrap(bridge_client.call("tab_open", url=str(cmd.get("url") or "")))
 
+def h_tab_list(cmd):
+    return okwrap(bridge_client.call("tab_list"))
+
+def h_tab_switch(cmd):
+    return okwrap(bridge_client.call("tab_switch", tab_id=str(cmd.get("tab_id") or "")))
+
+def h_navigate(cmd):
+    return okwrap(bridge_client.call("navigate", url=str(cmd.get("url") or ""), tab_id=str(cmd.get("tab_id") or "")))
+
 def h_send_file(cmd):
     return okwrap(bridge_client.call("send_file", path=str(cmd.get("path") or ""), text=str(cmd.get("text") or "")))
 
@@ -211,6 +220,9 @@ def build_api():
     api.register("tab_select", h_tab_select, read=False)
     api.register("launch", h_launch, read=False)
     api.register("tab_open", h_tab_open, read=False)
+    api.register("tab_list", h_tab_list, read=True)
+    api.register("tab_switch", h_tab_switch, read=False)
+    api.register("navigate", h_navigate, read=False)
     api.register("send_file", h_send_file, read=False)
     api.register("send_files", h_send_files, read=False)
     api.register("chip_remove", h_chip_remove, read=False)

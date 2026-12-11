@@ -10,8 +10,8 @@
   "gui_port": 11520,
   "gui_bat": null,
   "readme": "README.md",
-  "cli": ["python -X utf8 bridge_cli.py status|send|read|send_file|send_files|chip_remove|exec|pause|resume|report|journal|config|daemon|tabs|tab_select|tab_open|launch|policy --json"],
-  "commands": ["status", "send", "read", "send_file", "send_files", "chip_remove", "exec", "pause", "resume", "report", "journal", "config", "daemon", "tabs", "tab_select", "launch", "tab_open", "policy"],
+  "cli": ["python -X utf8 bridge_cli.py status|send|read|send_file|send_files|chip_remove|exec|pause|resume|report|journal|config|daemon|tabs|tab_list|tab_select|tab_switch|tab_open|navigate|launch|policy --json"],
+  "commands": ["status", "send", "read", "send_file", "send_files", "chip_remove", "exec", "pause", "resume", "report", "journal", "config", "daemon", "tabs", "tab_list", "tab_select", "tab_switch", "tab_open", "navigate", "launch", "policy"],
   "inputs": [
     {"name": "cdp_port", "type": "int", "default": 9222, "desc": "CDP-порт Chrome"},
     {"name": "ui_port", "type": "int", "default": 11520, "desc": "порт пульта UI"},
@@ -25,7 +25,7 @@
   "outputs": {"journal": "journal\\sent.jsonl", "log": "logs\\bridge.jsonl (мягкий home_log, иначе fallback рядом)"},
   "settings": "config.json",
   "api_adapter": "bridge_api_adapter.py",
-  "api": {"in": "api\\in\\*.json", "out": "api\\out\\*.json", "commands": ["status", "send", "read", "send_file", "send_files", "chip_remove", "exec", "pause", "resume", "report", "journal", "config", "daemon", "tabs", "tab_select", "launch", "tab_open", "policy"]},
+  "api": {"in": "api\\in\\*.json", "out": "api\\out\\*.json", "commands": ["status", "send", "read", "send_file", "send_files", "chip_remove", "exec", "pause", "resume", "report", "journal", "config", "daemon", "tabs", "tab_list", "tab_select", "tab_switch", "tab_open", "navigate", "launch", "policy"]},
   "deps": ["psutil"],
   "approval": false
 }

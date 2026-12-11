@@ -42,6 +42,8 @@ POST_ROUTES = {"send": "send", "read": "read", "send_file": "send_file", "send_f
                "report": "report", "journal": "journal", "status": "status",
                "config": "config", "daemon": "daemon", "tabs": "tabs",
                 "tabs/select": "tab_select", "tabs/open": "tab_open",
+                "tabs/list": "tab_list", "tabs/switch": "tab_switch",
+                "navigate": "navigate",
                 "chrome/launch": "launch",
                 "ext/result": "ext_result",
                 "chip/remove": "chip_remove",
@@ -66,6 +68,11 @@ def build_kwargs(cmd, seg, body):
         kw["profile_mode"] = body.get("profile_mode")
     elif cmd == "tab_open":
         kw["url"] = str(body.get("url") or "")
+    elif cmd == "tab_switch":
+        kw["tab_id"] = str(body.get("tab_id") or "")
+    elif cmd == "navigate":
+        kw["url"] = str(body.get("url") or "")
+        kw["tab_id"] = str(body.get("tab_id") or "")
     elif cmd == "send":
         kw["text"] = str(body.get("text") or "")
     elif cmd == "send_file":

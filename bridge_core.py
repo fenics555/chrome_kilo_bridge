@@ -86,7 +86,8 @@ if __name__ == "__main__":
 BRIDGE_SIGNATURE = "[BRIDGE:]"
 QUESTION_RE = re.compile(r"(готов|подтвердите|нужно решение|вопрос|ready to implement\?|\?\s*$)", re.I)
 COMMANDS = ["status", "send", "read", "send_file", "send_files", "pause", "resume", "report", "journal",
-            "config", "daemon", "tabs", "tab_select", "launch", "tab_open", "policy", "ext_result", "chip_remove", "exec"]
+            "config", "daemon", "tabs", "tab_select", "launch", "tab_open", "policy", "ext_result", "chip_remove", "exec",
+            "tab_list", "tab_switch", "navigate"]
 EXEC_ACTIONS = ["query", "wait", "click", "hover", "key", "activate"]
 
 
@@ -532,9 +533,23 @@ def cmd_launch(port=None, **kw):
         return {"cmd": "launch", "error": "CDP unavailable", "detail": str(e)[:120]}
 
 
-def cmd_tab_open(url="", **kw):
+def _ext_transport_or_error(cmd):
+    if load_config().get("transport_mode") != "ext":
+        return None, {"cmd": cmd, "error": f"{cmd} доступен только через ext-транспорт"}
+    t = _TRANSPORTS.get("ext")
+    if t is None:
+        return None, {"cmd": cmd, "error": "ext transport not registered"}
+    return t, None
+
+
+def cmd_tab_open(url="", timeout=None, **kw):
     if load_config().get("transport_mode") == "ext":
-        return {"cmd": "tab_open", "error": "NOT_APPLICABLE", "detail": "MV3: вкладку открывает пользователь, tab_open не применим"}
+        if not str(url or "").strip():
+            return {"cmd": "tab_open", "error": "NO_URL"}
+        t, err = _ext_transport_or_error("tab_open")
+        if err:
+            return err
+        return t("tab_open", tab=get_state().get("selected_tab"), url=str(url), timeout=float(timeout or 20))
     t = _ensure_chrome()
     if t is None:
         return {"cmd": "tab_open", "error": "CDP unavailable"}
@@ -542,6 +557,35 @@ def cmd_tab_open(url="", **kw):
         return {"cmd": "tab_open", **t("open_tab", url=url)}
     except Exception as e:  # noqa: BLE001
         return {"cmd": "tab_open", "error": "CDP unavailable", "detail": str(e)[:120]}
+
+
+def cmd_tab_list(timeout=None, **kw):
+    t, err = _ext_transport_or_error("tab_list")
+    if err:
+        return err
+    return t("tab_list", tab=get_state().get("selected_tab"), timeout=float(timeout or 15))
+
+
+def cmd_tab_switch(tab_id="", timeout=None, **kw):
+    if not str(tab_id or "").strip():
+        return {"cmd": "tab_switch", "error": "NO_TAB_ID"}
+    t, err = _ext_transport_or_error("tab_switch")
+    if err:
+        return err
+    res = t("tab_switch", tab=get_state().get("selected_tab"), tab_id=str(tab_id), timeout=float(timeout or 15))
+    if isinstance(res, dict) and isinstance(res.get("result"), dict) and res["result"].get("status") == "ok":
+        select_tab(str(tab_id))
+    return res
+
+
+def cmd_navigate(url="", tab_id="", timeout=None, **kw):
+    if not str(url or "").strip():
+        return {"cmd": "navigate", "error": "NO_URL"}
+    t, err = _ext_transport_or_error("navigate")
+    if err:
+        return err
+    return t("navigate", tab=get_state().get("selected_tab"), url=str(url), tab_id=str(tab_id or ""),
+             timeout=float(timeout or 20))
 
 
 _DAEMON_IMPL = {}
@@ -672,7 +716,7 @@ HANDLERS = {"status": cmd_status, "report": cmd_report, "pause": cmd_pause, "res
             "tabs": cmd_tabs, "tab_select": cmd_tab_select, "launch": cmd_launch,
             "tab_open": cmd_tab_open, "send_file": cmd_send_file, "send_files": cmd_send_files,
             "policy": cmd_policy, "ext_result": cmd_ext_result, "chip_remove": cmd_chip_remove,
-            "exec": cmd_exec}
+            "exec": cmd_exec, "tab_list": cmd_tab_list, "tab_switch": cmd_tab_switch, "navigate": cmd_navigate}
 
 
 def run(cmd, **kw):

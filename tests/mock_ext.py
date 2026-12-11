@@ -159,8 +159,32 @@ def main():
               f"tabs={len(res8.get('tabs', []))}")
         _, r9 = post("/api/chrome/launch", {})
         check("launch через ext -> NOT_APPLICABLE", (r9.get("result") or r9).get("error") == "NOT_APPLICABLE")
-        _, r10 = post("/api/tabs/open", {"url": "https://example.com"})
-        check("tab_open через ext -> NOT_APPLICABLE", (r10.get("result") or r10).get("error") == "NOT_APPLICABLE")
+        r10 = bridge_core.run("tab_open", url="", timeout=1)
+        check("tab_open без url -> NO_URL", r10.get("error") == "NO_URL", str(r10))
+        box_t = {}
+        th_t = threading.Thread(target=lambda: box_t.update(bridge_core.run("tab_open", url="https://example.com", timeout=1)))
+        th_t.start()
+        time.sleep(0.2)
+        st_t, r_t = get("/api/ext/poll?wait=1&client_id=mock&tab_id=42")
+        task_t = r_t.get("task") or {}
+        check("tab_open -> task по poll", task_t.get("payload", {}).get("cmd") == "tab_open"
+              and task_t.get("payload", {}).get("url") == "https://example.com", f"task={task_t.get('task_id')}")
+        post("/api/ext/result", {"task_id": task_t.get("task_id"), "status": "ok",
+                                 "payload": {"ok": True, "tab_id": "777"}})
+        th_t.join(timeout=5)
+        check("tab_open -> результат ядра", "777" in json.dumps(box_t.get("result") or {}, ensure_ascii=False),
+              str(box_t.get("result"))[:120])
+        box_l = {}
+        th_l = threading.Thread(target=lambda: box_l.update(bridge_core.run("tab_list", timeout=1)))
+        th_l.start()
+        time.sleep(0.2)
+        st_l, r_l = get("/api/ext/poll?wait=1&client_id=mock&tab_id=42")
+        task_l = r_l.get("task") or {}
+        check("tab_list -> task по poll", task_l.get("payload", {}).get("cmd") == "tab_list")
+        post("/api/ext/result", {"task_id": task_l.get("task_id"), "status": "ok",
+                                 "payload": {"ok": True, "tabs": [{"tab_id": "42"}]}})
+        th_l.join(timeout=5)
+        check("tab_list -> результат ядра", "tabs" in json.dumps(box_l.get("result") or {}, ensure_ascii=False))
         # 8. Замок 1 в ext-read: выход read обёрнут [ADVISOR_DATA ...], raw и sha256 — отдельно.
         box2 = {}
         th2 = threading.Thread(target=lambda: box2.update(bridge_core.run("read", tab="42")))

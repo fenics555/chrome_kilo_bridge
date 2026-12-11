@@ -18,7 +18,7 @@ else:
     TRANSPORT_ERROR = ""
 
 USAGE = ("python -X utf8 bridge_cli.py <status|send|read|send_file|send_files|chip_remove|exec|pause|resume|"
-         "report|journal|config|daemon|tabs|tab_select|tab_open|launch|policy> [args] [--json]")
+         "report|journal|config|daemon|tabs|tab_list|tab_select|tab_switch|tab_open|navigate|launch|policy> [args] [--json]")
 BOOL_KEYS = {"intercept_chooser"}
 INT_KEYS = {"limit", "timeout_ms"}
 
@@ -47,7 +47,7 @@ def parse(argv):
             else:
                 i += 1
         else:
-            if cmd == "tab_open" and "url" not in kw:
+            if cmd in ("tab_open", "navigate") and "url" not in kw:
                 kw["url"] = rest[i]
             elif cmd == "send" and "text" not in kw:
                 kw["text"] = rest[i]

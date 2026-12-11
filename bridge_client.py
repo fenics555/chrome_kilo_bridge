@@ -15,8 +15,8 @@ import bridge_core
 
 LOCAL_COMMANDS = {"status", "journal", "report", "config", "policy", "pause", "resume"}
 
-ROUTES = {"tab_select": "tabs/select", "tab_open": "tabs/open",
-          "chip_remove": "chip/remove", "launch": "chrome/launch"}
+ROUTES = {"tab_select": "tabs/select", "tab_open": "tabs/open", "tab_list": "tabs/list",
+          "tab_switch": "tabs/switch", "chip_remove": "chip/remove", "launch": "chrome/launch"}
 
 
 def pult_url(cmd):
