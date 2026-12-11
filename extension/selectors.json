@@ -1,0 +1,77 @@
+{
+  "pult": "http://127.0.0.1:11520",
+  "poll_wait": 20,
+  "chunk_max_mb": 4,
+  "read_selectors": [
+    "[data-test-id=\"response-message\"]",
+    "[data-test-id=\"markdown\"]",
+    ".model-response",
+    ".model-response-text",
+    ".response-container-content",
+    ".message-content",
+    ".markdown-content",
+    ".ds-markdown",
+    ".ds-assistant-message-main-content",
+    ".custom-qwen-markdown"
+  ],
+  "input_selectors": [
+    "div.ql-editor[contenteditable=\"true\"]",
+    "[contenteditable=\"true\"][aria-label]",
+    "textarea[aria-label*=\"prompt\"]",
+    "textarea",
+    "[contenteditable=\"true\"]"
+  ],
+  "send_button_selectors": [
+    "[data-testid=\"sendButton\"]",
+    ".send-button",
+    "button[aria-label*=\"Отправ\"]",
+    "button[aria-label*=\"Send\"]"
+  ],
+  "leaf_rules": {
+    "max_lift": 6,
+    "exclude_tags": ["footer", "header", "nav", "aside"]
+  },
+  "platforms": {
+    "deepseek": {
+      "file_input": "input[type=file]",
+      "click_via": "js",
+      "drop_only": false,
+      "max_files": 20,
+      "max_file_mb": 100
+    },
+    "google": {
+      "entry": "button[aria-label*=\"Добавите файлы\"]",
+      "menu_item": "[role=\"menuitem\"]",
+      "menu_text": "Добавить файлы",
+      "file_input": "input[type=file]:not([accept^=\"image\"])",
+      "click_via": "debugger",
+      "max_files": 10
+    },
+    "qwen": {
+      "entry": "div.mode-select-open[aria-label=\"Выбрать режим\"]",
+      "menu_item": ".mode-select-dropdown-item-name",
+      "menu_text": "Загрузить вложение",
+      "file_input": "input#filesUpload",
+      "click_via": "debugger",
+      "files_len_untrusted": true
+    },
+    "giga.chat": {
+      "file_input": "input[type=file]",
+      "click_via": "debugger"
+    },
+    "alice": {
+      "drop_zone": "[class*=\"FileOverlay\"]",
+      "drop_only": true,
+      "click_via": "debugger",
+      "status": "ATTACHMENT_UNSUPPORTED до подтверждённого trusted-drop"
+    },
+    "longcat": {
+      "file_input": "input[type=file]",
+      "status": "вложение не тестировано"
+    },
+    "kimi": {
+      "file_input": "input[type=file]",
+      "status": "чат за логином, не проверено"
+    }
+  }
+}

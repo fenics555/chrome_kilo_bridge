@@ -27,6 +27,10 @@ try:
     import bridge_daemon
 except Exception:  # noqa: BLE001
     bridge_daemon = None
+try:
+    import ext_transport
+except Exception:  # noqa: BLE001
+    ext_transport = None
 
 UI_PATH = bridge_core.ROOT / "ui" / "index.html"
 UI_JS_PATH = bridge_core.ROOT / "ui" / "app.js"
@@ -37,9 +41,10 @@ PLACEHOLDER = ('<!doctype html><html lang="ru"><head><meta charset="utf-8">'
 POST_ROUTES = {"send": "send", "read": "read", "send_file": "send_file", "send_files": "send_files", "pause": "pause", "resume": "resume",
                "report": "report", "journal": "journal", "status": "status",
                "config": "config", "daemon": "daemon", "tabs": "tabs",
-               "tabs/select": "tab_select", "tabs/open": "tab_open",
-               "chrome/launch": "launch",
-               "daemon/start": "daemon", "daemon/stop": "daemon"}
+                "tabs/select": "tab_select", "tabs/open": "tab_open",
+                "chrome/launch": "launch",
+                "ext/result": "ext_result",
+                "daemon/start": "daemon", "daemon/stop": "daemon"}
 
 
 def build_kwargs(cmd, seg, body):
@@ -70,6 +75,10 @@ def build_kwargs(cmd, seg, body):
         else:
             kw["paths"] = [str(p) for p in raw if str(p).strip()]
         kw["text"] = str(body.get("text") or "")
+    elif cmd == "ext_result":
+        kw["task_id"] = str(body.get("task_id") or "")
+        kw["status"] = str(body.get("status") or "")
+        kw["payload"] = body.get("payload")
     elif cmd in ("pause", "resume"):
         kw["reason"] = str(body.get("reason") or "")
     elif cmd in ("report", "journal"):
@@ -147,6 +156,20 @@ class Handler(BaseHTTPRequestHandler):
             self._res(safe_run("daemon", action="status"))
         elif path == "/api/tabs":
             self._res(api_tabs())
+        elif path == "/api/ext/poll":
+            if ext_transport is None:
+                self._json({"ok": False, "error": "ext transport not registered"}, 503)
+            else:
+                task = ext_transport.poll((q.get("client_id") or [""])[0], (q.get("tab_id") or [""])[0],
+                                          int((q.get("wait") or [20])[0]), (q.get("op") or [None])[0])
+                if task is None:
+                    self.send_response(204)
+                    self._cors()
+                    self.end_headers()
+                elif isinstance(task, dict) and "error" in task:
+                    self._json({"ok": False, "error": task["error"]}, 400)
+                else:
+                    self._json({"ok": True, "task": task})
         elif path in ("/app.js", "/ui/app.js"):
             if UI_JS_PATH.exists():
                 self._reply(UI_JS_PATH.read_text(encoding="utf-8"), ctype="application/javascript; charset=utf-8")
@@ -200,7 +223,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def make_server(port=None):
     p = int(port or bridge_core.load_config().get("ui_port", 11520))
-    return ThreadingHTTPServer(("127.0.0.1", p), Handler)
+    srv = ThreadingHTTPServer(("127.0.0.1", p), Handler)
+    srv.daemon_threads = True
+    return srv
 
 
 def main(argv=None):

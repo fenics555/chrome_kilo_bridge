@@ -1,0 +1,148 @@
+# -*- coding: utf-8 -*-
+# SPEC §5: синтетический ext-тест на отдельном порту 11524 (mock-расширение).
+# Матрица: poll->task->result, duplicate result, stale_after_reload, PULT_UNAVAILABLE,
+# TOO_MANY_POLLS (max_concurrent_polls=12), ветки ext в tabs/launch/tab_open, daemon_threads.
+# Живой пульт 11520 не трогать; изоляция — tests/fixtures/mock_ext_*.
+import json
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys_path = str(ROOT)
+import sys
+sys.path.insert(0, sys_path)
+import bridge_core  # noqa: E402
+import bridge_http  # noqa: E402
+import ext_transport  # noqa: E402
+
+FIX = Path(__file__).resolve().parent / "fixtures"
+FIX.mkdir(exist_ok=True)
+bridge_core.STATE_PATH = FIX / "mock_ext_state.json"
+bridge_core.JOURNAL_PATH = FIX / "mock_ext_journal.jsonl"
+cfg = dict(bridge_core.DEFAULT_CONFIG)
+cfg["transport_mode"] = "ext"
+cfg["dry_run"] = True
+cfg["max_concurrent_polls"] = 12
+OFFCFG = FIX / "mock_ext_config.json"
+OFFCFG.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+bridge_core.CONFIG_PATH = OFFCFG
+
+PORT = 11524
+GREEN, RED, OFF = "\033[32m", "\033[31m", "\033[0m"
+FAILED = 0
+TOTAL = 0
+
+
+def emit(s):
+    sys.stdout.buffer.write((s + "\n").encode("utf-8"))
+
+
+def check(name, cond, evidence=""):
+    global FAILED, TOTAL
+    TOTAL += 1
+    if cond:
+        emit(f"{GREEN}[OK]{OFF} {name}" + (f" -> {evidence}" if evidence else ""))
+    else:
+        FAILED += 1
+        emit(f"{RED}[FAIL]{OFF} {name}" + (f" -> {evidence}" if evidence else ""))
+
+
+def get(path, timeout=5):
+    with urllib.request.urlopen(f"http://127.0.0.1:{PORT}{path}", timeout=timeout) as r:
+        if r.status == 204:
+            return 204, None
+        return r.status, json.loads(r.read().decode("utf-8"))
+
+
+def post(path, body, timeout=5):
+    req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}",
+                                 data=json.dumps(body).encode("utf-8"),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.status, json.loads(r.read().decode("utf-8"))
+
+
+def main():
+    srv = bridge_http.make_server(PORT)
+    check("make_server: daemon_threads=True", srv.daemon_threads is True, str(srv.daemon_threads))
+    check("ext_result в COMMANDS", "ext_result" in bridge_core.COMMANDS)
+    check("транспорт ext зарегистрирован", "ext" in bridge_core._TRANSPORTS)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    time.sleep(0.2)
+    try:
+        # 1. poll без задачи -> 204; при этом вкладка 42 попадает в реестр SEEN.
+        st, _ = get("/api/ext/poll?wait=1&client_id=mock&tab_id=42")
+        check("GET /api/ext/poll без задачи -> 204", st == 204, f"status={st}")
+
+        # 2. send (ядро) -> task по poll -> result -> ответ ядра.
+        _, r = post("/api/tabs/select", {"tab_id": "42"})
+        check("tab_select ext tab_id", (r.get("result") or r).get("state", {}).get("selected_tab") == "42")
+        box = {}
+        th = threading.Thread(target=lambda: box.update(bridge_core.run("send", text="эхо ext")))
+        th.start()
+        time.sleep(0.2)
+        st, r = get("/api/ext/poll?wait=1&client_id=mock&tab_id=42")
+        task = r.get("task") or {}
+        check("poll->task (payload cmd=send)", st == 200 and task.get("payload", {}).get("cmd") == "send",
+              f"task={task.get('task_id')} state={task.get('state')}")
+        _, r2 = post("/api/ext/result", {"task_id": task.get("task_id"), "status": "ok",
+                                        "payload": {"text": "ответ ext"}})
+        th.join(timeout=5)
+        res2 = r2.get("result") or r2
+        core = box.get("result") or {}
+        check("POST /api/ext/result -> ответ ядра", res2.get("ok") and not res2.get("duplicate")
+              and core.get("payload", {}).get("text") == "ответ ext", str(core)[:120])
+
+        # 3. duplicate result.
+        _, r3 = post("/api/ext/result", {"task_id": task.get("task_id"), "status": "ok", "payload": None})
+        res3 = r3.get("result") or r3
+        check("duplicate result", res3.get("ok") and res3.get("duplicate") is True, str(res3))
+
+        # 4. stale_after_reload: poll (SEEN) -> enqueue -> F5-resume inflight -> STALE_TASK -> DUPLICATE_SEND.
+        check("poll до enqueue (SEEN) на 55 -> None", ext_transport.poll("mock", "55", 1) is None)
+        ext_transport.enqueue("send", "55", {"text": "до F5"}, timeout=1)
+        t55 = ext_transport.poll("mock", "55", 1)
+        tsk = ext_transport.poll("mock", "55", 1, op="resume") or t55 or {}
+        check("F5-resume -> stale_after_reload", tsk.get("state") == "stale_after_reload",
+              f"task={tsk.get('task_id')}")
+        r4 = ext_transport.submit_result(tsk.get("task_id"), "ok", None)
+        check("result на stale -> STALE_TASK", r4.get("error") == "STALE_TASK", str(r4))
+        r5 = ext_transport.enqueue("send", "55", {"text": "повтор"}, timeout=1)
+        check("повтор send на stale -> DUPLICATE_SEND", r5.get("error") == "DUPLICATE_SEND", str(r5))
+
+        # 5. PULT_UNAVAILABLE: вкладка, которую клиент ни разу не поллил.
+        r6 = ext_transport.enqueue("send", "99", {"text": "x"}, timeout=1)
+        check("offline-вкладка -> PULT_UNAVAILABLE", r6.get("error") == "PULT_UNAVAILABLE", str(r6))
+
+        # 6. max_concurrent_polls = 12: 12 активных poll, 13-й -> TOO_MANY_POLLS.
+        outs = []
+        threads = [threading.Thread(target=lambda: ext_transport.poll("mock", "60", 1)) for _ in range(12)]
+        for t in threads:
+            t.start()
+        time.sleep(0.3)
+        r7 = ext_transport.poll("mock", "61", 1)
+        outs.append(r7)
+        for t in threads:
+            t.join(timeout=5)
+        check("13-й concurrent poll -> TOO_MANY_POLLS", r7.get("error") == "TOO_MANY_POLLS",
+              f"limit={r7.get('limit')} active после={ext_transport.POLLS_ACTIVE}")
+
+        # 7. ветки ext в tabs/launch/tab_open.
+        _, r8 = get("/api/tabs")
+        res8 = r8.get("result") or r8
+        check("GET /api/tabs (ext)", res8.get("transport") == "ext" and any(t.get("tab_id") == "42" for t in res8.get("tabs", [])),
+              f"tabs={len(res8.get('tabs', []))}")
+        _, r9 = post("/api/chrome/launch", {})
+        check("launch через ext -> NOT_APPLICABLE", (r9.get("result") or r9).get("error") == "NOT_APPLICABLE")
+        _, r10 = post("/api/tabs/open", {"url": "https://example.com"})
+        check("tab_open через ext -> NOT_APPLICABLE", (r10.get("result") or r10).get("error") == "NOT_APPLICABLE")
+    finally:
+        srv.shutdown()
+    emit(f"{GREEN if not FAILED else RED}[ИТОГ]{OFF} {TOTAL - FAILED}/{TOTAL} зелёных, FAILED={FAILED}")
+    return 0 if FAILED == 0 else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,152 @@
+# -*- coding: utf-8 -*-
+r"""MV3-транспорт chrome_kilo_bridge: очередь задач в памяти (1 задача на tab_id).
+
+Эндпоинты пульта (bridge_http): GET /api/ext/poll (long-poll 20 с, 204 по таймауту),
+POST /api/ext/result (task_id, status, payload). При transport_mode == "ext" ветки
+bridge_core.run/ cmd_tabs / launch / tab_open идут сюда; CDP (cdp_chrome) остаётся fallback.
+При импорте регистрируется register_transport("ext", ext_transport).
+Дедуп и policy — через bridge_core (источник истины); файловую систему расширение не читает:
+base64-чанки ≤4 МБ, sha256 сверяется на пульте после сборки.
+Запуск как часть пульта: python -X utf8 bridge_http.py
+"""
+import json
+import threading
+import uuid
+
+import bridge_core
+
+MAX_WAIT = 20
+DEFAULT_TIMEOUT = 10.0
+
+TASKS = {}
+PENDING = {}
+SEEN = {}
+EVENTS = {}
+TAB_EVENTS = {}
+POLLS_ACTIVE = 0
+_LOCK = threading.Lock()
+
+
+def max_polls():
+    return int(bridge_core.load_config().get("max_concurrent_polls", 12))
+
+
+def _seen(tab, client_id):
+    t = str(tab or "")
+    if not t:
+        return None
+    rec = SEEN.setdefault(t, {"client_id": str(client_id or ""), "first_poll": bridge_core.utcnow()})
+    rec["last_poll"] = bridge_core.utcnow()
+    return t
+
+
+def enqueue(cmd, tab_id, payload=None, timeout=DEFAULT_TIMEOUT):
+    """Ядро->расширение: 1 задача на tab_id; ждёт result от /api/ext/result."""
+    tab = str(tab_id or "")
+    if not tab:
+        return {"cmd": cmd, "error": "NO TAB SELECTED — укажи ext tab_id из /api/tabs"}
+    with _LOCK:
+        if tab not in SEEN:
+            bridge_core.soft_log("ext_result", "timeout=false error=PULT_UNAVAILABLE tab=" + tab)
+            return {"cmd": cmd, "error": "PULT_UNAVAILABLE", "detail": "клиент ext ни разу не поллил (offline)"}
+        prev = PENDING.get(tab)
+        if prev:
+            st = TASKS[prev]["state"]
+            if st == "stale_after_reload":
+                return {"cmd": cmd, "error": "DUPLICATE_SEND", "detail": f"task {prev} stale_after_reload"}
+            return {"cmd": cmd, "error": "DUPLICATE_SEND", "detail": f"pending task {prev} on tab {tab}"}
+        task = {"task_id": str(uuid.uuid4()), "state": "pending", "tab_id": tab,
+                "payload": {"cmd": cmd, **(payload or {})}}
+        TASKS[task["task_id"]] = task
+        PENDING[tab] = task["task_id"]
+        ev = EVENTS.setdefault(task["task_id"], threading.Event())
+        TAB_EVENTS.setdefault(tab, threading.Event()).set()
+    bridge_core.journal_append({"event": f"ext_{cmd}", "ext_tab_id": tab,
+                                "task_id": task["task_id"], "cmd": cmd,
+                                "detail": json.dumps(task["payload"], ensure_ascii=False)[:200]})
+    op = "ext_attach" if cmd == "attach_file" else "ext_result"
+    if not ev.wait(float(timeout or DEFAULT_TIMEOUT)):
+        bridge_core.soft_log(op, "timeout=true task=" + task["task_id"])
+        return {"cmd": cmd, "error": "EXT_TIMEOUT", "timeout": True, "task_id": task["task_id"]}
+    bridge_core.soft_log(op, "timeout=false task=" + task["task_id"] + " state=" + TASKS[task["task_id"]]["state"])
+    done = TASKS[task["task_id"]]
+    return {"cmd": cmd, "task_id": task["task_id"], "state": done["state"],
+            "result": done.get("result"), "ext_tab_id": tab}
+
+
+def poll(client_id, tab_id, wait=MAX_WAIT, op=None):
+    """Расширение->пульт: long-poll. None -> 204. Идемпотентность: та же pending-задача."""
+    global POLLS_ACTIVE
+    tab = _seen(tab_id, client_id)
+    if tab is None:
+        return {"error": "нужен tab_id"}
+    w = min(max(int(wait or MAX_WAIT), 1), MAX_WAIT)
+    with _LOCK:
+        if POLLS_ACTIVE >= max_polls():
+            bridge_core.soft_log("ext_poll", f"error=TOO_MANY_POLLS active={POLLS_ACTIVE} limit={max_polls()}")
+            return {"error": "TOO_MANY_POLLS", "limit": max_polls()}
+        POLLS_ACTIVE += 1
+    try:
+        tid = PENDING.get(tab)
+        if tid:
+            task = TASKS[tid]
+            if op == "resume" and task["state"] == "inflight":
+                task["state"] = "stale_after_reload"
+            elif task["state"] == "pending":
+                task["state"] = "inflight"
+            return task
+        if not TAB_EVENTS.setdefault(tab, threading.Event()).wait(w):
+            bridge_core.soft_log("ext_poll", f"204 tab={tab} wait={w}")
+            return None
+        task = TASKS[PENDING[tab]]
+        if task["state"] == "pending":
+            task["state"] = "inflight"
+        bridge_core.soft_log("ext_poll", f"task={task['task_id']} tab={tab}")
+        return task
+    finally:
+        with _LOCK:
+            POLLS_ACTIVE -= 1
+
+
+def submit_result(task_id, status, payload=None):
+    task = TASKS.get(str(task_id or ""))
+    if task is None:
+        return {"error": "UNKNOWN_TASK", "task_id": task_id}
+    if task["state"] == "done":
+        bridge_core.soft_log("ext_result", f"duplicate=true task={task['task_id']}")
+        return {"ok": True, "duplicate": True}
+    if task["state"] == "stale_after_reload":
+        return {"error": "STALE_TASK", "detail": "повторная отправка запрещена (F5 без генерации)"}
+    task["state"] = "done"
+    task["result"] = {"status": str(status or ""), "payload": payload}
+    PENDING.pop(task["tab_id"], None)
+    EVENTS.setdefault(task["task_id"], threading.Event()).set()
+    bridge_core.soft_log("ext_result", f"ok task={task['task_id']} status={status}")
+    return {"ok": True, "task_id": task["task_id"], "state": "done"}
+
+
+def ext_transport(cmd, **kw):
+    if cmd == "tabs":
+        sel = bridge_core.get_state().get("selected_tab")
+        tabs = [{"tab_id": t, "client_id": r["client_id"], "last_poll": r["last_poll"]} for t, r in SEEN.items()]
+        return {"cmd": "tabs", "tabs": tabs, "selected_tab": sel, "transport": "ext"}
+    if cmd == "no_tab_error":
+        return {"error": "NO TAB SELECTED — укажи ext tab_id из /api/tabs"}
+    if cmd == "ext_result":
+        return submit_result(kw.get("task_id"), kw.get("status"), kw.get("payload"))
+    payload = {k: v for k, v in kw.items() if k not in ("tab", "timeout", "config", "capability")}
+    return enqueue(cmd, kw.get("tab"), payload, kw.get("timeout") or DEFAULT_TIMEOUT)
+
+
+def stale_on_resume(tab_id):
+    """F5-resume: inflight-задача вкладки -> stale_after_reload (повтор запрещён)."""
+    tab = str(tab_id or "")
+    tid = PENDING.get(tab)
+    if tid and TASKS[tid]["state"] == "inflight":
+        TASKS[tid]["state"] = "stale_after_reload"
+        bridge_core.soft_log("ext_result", f"stale_after_reload task={tid} tab={tab}")
+        return TASKS[tid]
+    return None
+
+
+bridge_core.register_transport("ext", ext_transport)

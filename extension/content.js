@@ -1,0 +1,155 @@
+"use strict";
+// Kilo Bridge MV3 — content script (ISOLATED, оркестратор).
+// Единый источник правил — selectors.json (fetch через chrome.runtime.getURL).
+// Файловые операции выполняются в MAIN (main_inject.js), trusted-события — через debugger в background.
+
+const SEL = { platforms: {} };
+
+async function loadSel() {
+  if (!SEL._loaded) {
+    const r = await fetch(chrome.runtime.getURL("selectors.json"));
+    const j = await r.json();
+    Object.assign(SEL, j);
+    SEL._loaded = true;
+  }
+  return SEL;
+}
+
+function platform() {
+  for (const [name, p] of Object.entries(SEL.platforms)) {
+    if (location.hostname.includes(name)) return p;
+  }
+  return null;
+}
+
+function firstMatch(selectors) {
+  for (const s of selectors) {
+    const el = document.querySelector(s);
+    if (el) return el;
+  }
+  return null;
+}
+
+function post(op, args) {
+  return chrome.runtime.sendMessage({ op: op, ...args });
+}
+
+function nativeSet(el, text) {
+  if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
+    const proto = Object.getPrototypeOf(el);
+    const setter = Object.getOwnPropertyDescriptor(proto, "value").set;
+    setter.call(el, text);
+  } else {
+    el.focus();
+    document.execCommand("insertText", false, text);
+  }
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function readAnswer(p) {
+  const el = firstMatch(SEL.read_selectors);
+  if (!el) return { error: "NO_READ_NODE" };
+  return { text: (el.textContent || "").trim(), node: selOf(el) };
+}
+
+function selOf(el) {
+  return el.tagName.toLowerCase() + (el.className ? "." + String(el.className).trim().split(/\s+/)[0] : "");
+}
+
+// Универсальный критерий принятия файла: leaf-элемент с именем файла в composer-зоне.
+function findLeaf(fileName, input, button) {
+  let zone = input;
+  for (let i = 0; i < (SEL.leaf_rules.max_lift || 6) && zone && zone.parentElement; i++) {
+    zone = zone.parentElement;
+    if (["footer", "header", "nav", "aside"].includes(zone.tagName.toLowerCase())) break;
+    if (button && zone.contains(button)) break;
+  }
+  if (!zone) return null;
+  for (const el of zone.querySelectorAll("*")) {
+    if (el.textContent.trim() === fileName && !el.querySelector("*")) return el;
+  }
+  return null;
+}
+
+async function clickElement(el, via) {
+  if (via === "debugger") {
+    const r = el.getBoundingClientRect();
+    return post("click", { params: { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) } });
+  }
+  el.click();
+  return { ok: true };
+}
+
+async function execTask(task) {
+  const p = await loadSel();
+  const pl = platform();
+  const cmd = task.payload.cmd;
+
+  if (cmd === "read") {
+    return { status: "ok", payload: readAnswer(pl) };
+  }
+
+  if (cmd === "send") {
+    const input = firstMatch(pl && pl.input ? [pl.input] : p.input_selectors);
+    if (!input) return { status: "error", payload: { error: "NO_INPUT" } };
+    nativeSet(input, String(task.payload.text || ""));
+    const button = firstMatch(p.send_button_selectors);
+    if (!button) return { status: "error", payload: { error: "NO_SEND_BUTTON" } };
+    const via = (pl && pl.click_via) || "js";
+    if (via === "debugger") await clickElement(button, "debugger");
+    else button.click();
+    return { status: "ok", payload: { send_ok: true, via: via } };
+  }
+
+  if (cmd === "attach_file") {
+    if (!pl) return { status: "error", payload: { error: "ATTACHMENT_UNSUPPORTED" } };
+    if (pl.drop_only) {
+      const zone = firstMatch([pl.drop_zone]);
+      if (!zone) return { status: "error", payload: { error: "ATTACHMENT_UNSUPPORTED", detail: "drop-only зона не найдена" } };
+      const r = zone.getBoundingClientRect();
+      const files = await post("main", { action: "prepare", args: task.payload.files });
+      if (files && files.error) return { status: "error", payload: files };
+      const d = await post("drag", { params: { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) } });
+      return { status: d && d.ok ? "ok" : "error", payload: d };
+    }
+    // Qwen/Google: открыть меню «+» реальным кликом, пока file_input не появляется.
+    if (pl.entry) {
+      const entry = firstMatch([pl.entry]);
+      if (entry) {
+        await clickElement(entry, "debugger");
+        if (pl.menu_text) {
+          const item = [...document.querySelectorAll(pl.menu_item || "[role=menuitem]")].find((x) => x.textContent.trim() === pl.menu_text);
+          if (item) await clickElement(item, "debugger");
+        }
+      }
+    }
+    const input = firstMatch([pl.file_input]);
+    if (!input) return { status: "error", payload: { error: "ATTACHMENT_UNSUPPORTED", detail: "file_input не появился после меню" } };
+    const res = await post("main", { action: "setFiles", args: { selector: pl.file_input, files: task.payload.files } });
+    if (res && res.error) return { status: "error", payload: res };
+    const button = firstMatch(p.send_button_selectors);
+    const leaf = findLeaf(task.payload.files[0] && task.payload.files[0].name, input, button);
+    if (!leaf && pl.files_len_untrusted) {
+      return { status: "error", payload: { error: "ATTACHMENT_UNCONFIRMED", detail: "leaf-чип с именем файла не найден" } };
+    }
+    return { status: "ok", payload: { set_ok: !!res && res.ok, leaf: leaf ? selOf(leaf) : null } };
+  }
+
+  return { status: "error", payload: { error: "unknown ext cmd: " + cmd } };
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg.type === "task") {
+    execTask(msg.task).then(sendResponse);
+    return true;
+  }
+});
+
+// F5: после загрузки сообщаем о себе — background вернёт pending-задачу (или stale_after_reload).
+(async () => {
+  try {
+    const r = await chrome.runtime.sendMessage({ op: "resume" });
+    if (r && r.task) await execTask(r.task);
+  } catch (e) { /* пульт или background недоступны */ }
+})();

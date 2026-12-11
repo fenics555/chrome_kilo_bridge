@@ -25,6 +25,7 @@ DEFAULT_CONFIG = {
     "window_limit": 262144,
     "pause_pct": 85,
     "max_exchanges_per_min": 12,
+    "max_concurrent_polls": 12,
     "chrome_profile": "D:\\AI\\tools\\chrome_kilo_bridge\\chrome_profile",
     "kilo_db": "C:\\Users\\User\\.local\\share\\kilo\\kilo.db",
     "dry_run": True,
@@ -85,7 +86,7 @@ if __name__ == "__main__":
 BRIDGE_SIGNATURE = "[BRIDGE:]"
 QUESTION_RE = re.compile(r"(готов|подтвердите|нужно решение|вопрос|ready to implement\?|\?\s*$)", re.I)
 COMMANDS = ["status", "send", "read", "send_file", "send_files", "pause", "resume", "report", "journal",
-            "config", "daemon", "tabs", "tab_select", "launch", "tab_open", "policy"]
+            "config", "daemon", "tabs", "tab_select", "launch", "tab_open", "policy", "ext_result"]
 
 
 def utcnow():
@@ -494,6 +495,8 @@ def _ensure_chrome():
 
 
 def cmd_tabs(**kw):
+    if load_config().get("transport_mode") == "ext" and "ext" in _TRANSPORTS:
+        return _TRANSPORTS["ext"]("tabs", **kw)
     t = _ensure_chrome()
     sel = get_state().get("selected_tab")
     if t is None:
@@ -517,6 +520,8 @@ def cmd_tab_select(tab_id="", **kw):
 
 
 def cmd_launch(port=None, **kw):
+    if load_config().get("transport_mode") == "ext":
+        return {"cmd": "launch", "error": "NOT_APPLICABLE", "detail": "MV3: установка ручная unpacked, launch не применим"}
     t = _ensure_chrome()
     if t is None:
         return {"cmd": "launch", "error": "CDP unavailable"}
@@ -527,6 +532,8 @@ def cmd_launch(port=None, **kw):
 
 
 def cmd_tab_open(url="", **kw):
+    if load_config().get("transport_mode") == "ext":
+        return {"cmd": "tab_open", "error": "NOT_APPLICABLE", "detail": "MV3: вкладку открывает пользователь, tab_open не применим"}
     t = _ensure_chrome()
     if t is None:
         return {"cmd": "tab_open", "error": "CDP unavailable"}
@@ -624,11 +631,18 @@ def cmd_send_files(paths=None, text="", **kw):
     return _send_with_adaptation(files, text, **kw)
 
 
+def cmd_ext_result(task_id="", status="", payload=None, **kw):
+    t = _TRANSPORTS.get("ext")
+    if t is None:
+        return {"error": "ext transport not registered", "cmd": "ext_result"}
+    return t("ext_result", task_id=task_id, status=status, payload=payload)
+
+
 HANDLERS = {"status": cmd_status, "report": cmd_report, "pause": cmd_pause, "resume": cmd_resume,
             "journal": cmd_journal, "config": cmd_config, "daemon": cmd_daemon,
             "tabs": cmd_tabs, "tab_select": cmd_tab_select, "launch": cmd_launch,
             "tab_open": cmd_tab_open, "send_file": cmd_send_file, "send_files": cmd_send_files,
-            "policy": cmd_policy}
+            "policy": cmd_policy, "ext_result": cmd_ext_result}
 
 
 def run(cmd, **kw):
@@ -638,6 +652,9 @@ def run(cmd, **kw):
         if not verdict.get("allowed"):
             return verdict
     if cmd in ("send", "read", "attach_file"):
+        if load_config().get("transport_mode") == "ext" and "ext" in _TRANSPORTS:
+            kw.setdefault("tab", get_state().get("selected_tab"))
+            return _TRANSPORTS["ext"](cmd, **kw)
         if cmd not in _TRANSPORTS:
             try:
                 import importlib

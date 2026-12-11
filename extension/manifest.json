@@ -1,0 +1,36 @@
+{
+  "manifest_version": 3,
+  "name": "Kilo Bridge MV3",
+  "version": "1.0.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAgk86kZklJ9ztBgMljBn9P5lVbWhr7jvRUWlzTTtavdb8kd/8jEb0L3+eDzW23g18rPBRFJCNt2yURilO6QywHGLXZQxYxFyc4Z7bTjGNtP46RjPOYj9QDC5Uz9QenATiezZX9TzBXrvJZRpWzuG2nlhVn97i9DxhOfU/hWEKhhymPQGHxY1kBhuVjS+FeV8aub+SEc1Jkzua+GtVi3IFGVD/devod8AOrDzxBxvgZlyop5EYN/Ya3exRMmCc/pSOH86+h3c0T7Q6KNcc7WK4hFwVkVFqvgKrxPaLihiVke8uy0Rh2YF02xtQcTTsSX2YlXqmqnrRJP1gxfMKrZSaUQIDAQAB",
+  "description": "MV3-надстройка поверх пульта chrome_kilo_bridge (127.0.0.1:11520, long-poll 20 с, без CDP 9222). Точечный trusted-click: attach -> Input.dispatchMouseEvent/dispatchDragEvent -> detach.",
+  "permissions": ["debugger", "scripting", "tabs", "storage", "alarms"],
+  "host_permissions": [
+    "http://127.0.0.1:11520/*",
+    "https://chat.deepseek.com/*",
+    "https://www.deepseek.com/*",
+    "https://chat.qwen.ai/*",
+    "https://www.giga.chat/*",
+    "https://alice.yandex.ru/*",
+    "https://kimi.com/*",
+    "https://longcat.ai/*",
+    "https://www.google.com/*"
+  ],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://chat.deepseek.com/*",
+        "https://www.deepseek.com/*",
+        "https://chat.qwen.ai/*",
+        "https://www.giga.chat/*",
+        "https://alice.yandex.ru/*",
+        "https://kimi.com/*",
+        "https://longcat.ai/*",
+        "https://www.google.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

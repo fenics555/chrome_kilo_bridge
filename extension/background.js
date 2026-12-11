@@ -1,0 +1,116 @@
+"use strict";
+// Kilo Bridge MV3 — background service worker: единственный сетевой узел.
+// Long-poll 20 с (wait меньше 30-с простоя SW), доставка задач в content.js,
+// точечный trusted-click: attach -> Input.dispatchMouseEvent/dispatchDragEvent -> detach,
+// MAIN-операции файлов: chrome.scripting.executeScript({world:"MAIN", files:["main_inject.js"]}).
+
+const PULT = "http://127.0.0.1:11520";
+const WAIT = 20;
+
+let clientId = "";
+
+async function loadClient() {
+  if (clientId) return clientId;
+  const st = await chrome.storage.local.get("client_id");
+  clientId = st.client_id || crypto.randomUUID();
+  if (!st.client_id) await chrome.storage.local.set({ client_id: clientId });
+  return clientId;
+}
+
+async function apiPoll(op, tabId, wait) {
+  const u = new URL(PULT + "/api/ext/poll");
+  u.searchParams.set("wait", String(wait || WAIT));
+  u.searchParams.set("client_id", await loadClient());
+  if (tabId) u.searchParams.set("tab_id", String(tabId));
+  if (op) u.searchParams.set("op", op);
+  const r = await fetch(u.toString(), { signal: AbortSignal.timeout((WAIT + 6) * 1000) });
+  if (r.status === 204) return null;
+  const j = await r.json();
+  return j.task || null;
+}
+
+async function report(taskId, status, payload) {
+  const r = await fetch(PULT + "/api/ext/result", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ task_id: taskId, status: status, payload: payload || null })
+  });
+  return r.json();
+}
+
+async function deliver(task) {
+  const tabId = Number(task.tab_id);
+  try {
+    const res = await chrome.tabs.sendMessage(tabId, { type: "task", task: task });
+    return await report(task.task_id, (res && res.status) || "ok", res && res.payload);
+  } catch (e) {
+    return await report(task.task_id, "error", { error: "content unreachable: " + String(e && e.message) });
+  }
+}
+
+async function runMain(tabId, action, args) {
+  await chrome.scripting.executeScript({ target: { tabId: tabId }, files: ["main_inject.js"] });
+  const inj = await chrome.scripting.executeScript({
+    target: { tabId: tabId },
+    world: "MAIN",
+    func: (a) => window.__kbMain(a.action, a.args),
+    args: [{ action: action, args: args }]
+  });
+  return (inj && inj[0] && inj[0].result) || null;
+}
+
+async function trustedEvent(tabId, kind, params) {
+  const target = { tabId: tabId };
+  await chrome.debugger.attach(target, "1.3");
+  try {
+    if (kind === "mouse") {
+      for (const type of ["mousePressed", "mouseReleased"]) {
+        await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", {
+          type: type, x: params.x, y: params.y, button: "left", clickCount: 1
+        });
+      }
+    } else {
+      await chrome.debugger.sendCommand(target, "Input.dispatchDragEvent", {
+        type: params.type || "drop", x: params.x, y: params.y
+      });
+    }
+  } finally {
+    await chrome.debugger.detach(target);
+  }
+  return { ok: true };
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  (async () => {
+    try {
+      if (msg.op === "resume" && sender.tab) {
+        const task = await apiPoll("resume", sender.tab.id, 1);
+        if (task) await deliver(task);
+        sendResponse({ task: task || null });
+      } else if (msg.op === "result") {
+        sendResponse(await report(msg.task_id, msg.status, msg.payload));
+      } else if (msg.op === "main" && sender.tab) {
+        sendResponse(await runMain(sender.tab.id, msg.action, msg.args));
+      } else if ((msg.op === "click" || msg.op === "drag") && sender.tab) {
+        sendResponse(await trustedEvent(sender.tab.id, msg.op, msg.params || {}));
+      }
+    } catch (e) {
+      sendResponse({ ok: false, error: String(e && e.message) });
+    }
+  })();
+  return true;
+});
+
+async function mainLoop() {
+  await loadClient();
+  const task = await apiPoll(null, null, WAIT);
+  if (task) await deliver(task);
+}
+
+// Пульс SW: alarm 0.5 мин + Port на время активной задачи (offscreen SW не держит).
+chrome.alarms.create("kb-pulse", { periodInMinutes: 0.5 });
+chrome.alarms.onAlarm.addListener(() => { mainLoop(); });
+chrome.runtime.onConnect.addListener((port) => {
+  port.onDisconnect.addListener(() => { mainLoop(); });
+});
+mainLoop();
