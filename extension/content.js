@@ -56,16 +56,24 @@ async function cdpNodes(pl, selector, text) {
   return (r && r.nodes) || [];
 }
 
+function visible(el) {
+  if (!el || !el.offsetParent) return false;
+  const r = rectOf(el);
+  return r[1] >= 0 && r[0] >= 0 && r[0] < window.innerWidth && r[1] < window.innerHeight;
+}
+
 async function findNode(pl, selector, text) {
-  const light = firstMatch([selector]);
-  if (light) return { from: "light", node: light, rect: rectOf(light) };
-  if (shadowMode(pl) === "open") {
-    const d = deepQuery(selector, document);
-    if (d.length) return { from: "open_shadow", node: d[d.length - 1], rect: rectOf(d[d.length - 1]) };
+  const all = deepQuery(selector, document);
+  const vis = all.filter(visible);
+  if (vis.length) return { from: "light", node: vis[0], rect: rectOf(vis[0]) };
+  if (shadowMode(pl) === "closed") {
+    const nodes = await cdpNodes(pl, selector, text || "");
+    const onscreen = nodes.filter((n) => n.rect && n.rect[1] >= 0 && n.rect[1] < window.innerHeight && n.rect[0] >= 0 && n.rect[0] < window.innerWidth);
+    if (onscreen.length) return { from: "cdp", node: null, node_id: onscreen[0].backend_node_id, rect: onscreen[0].rect };
     return null;
   }
-  const nodes = await cdpNodes(pl, selector, text || "");
-  return nodes.length ? { from: "cdp", node: null, node_id: nodes[0].backend_node_id, rect: nodes[0].rect } : null;
+  if (all.length) return { from: "light", node: all[all.length - 1], rect: rectOf(all[all.length - 1]) };
+  return null;
 }
 
 async function waitNode(pl, selector, text, timeoutMs, stepMs) {
@@ -74,12 +82,14 @@ async function waitNode(pl, selector, text, timeoutMs, stepMs) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     for (const el of deepQuery(selector, document)) {
+      if (!visible(el)) continue;
       const t = norm(el.textContent);
       if (!words.length || norm(text) === t || words.every((w) => t.includes(w))) return { from: "light", node: el, rect: rectOf(el) };
     }
     if (shadowMode(pl) === "closed") {
       const nodes = await cdpNodes(pl, selector, text);
-      if (nodes.length) return { from: "cdp", node: null, node_id: nodes[0].backend_node_id, rect: nodes[0].rect };
+      const onscreen = nodes.filter((n) => n.rect && n.rect[1] >= 0 && n.rect[0] >= 0 && n.rect[1] < window.innerHeight && n.rect[0] < window.innerWidth);
+      if (onscreen.length) return { from: "cdp", node: null, node_id: onscreen[0].backend_node_id, rect: onscreen[0].rect };
     }
     if (Date.now() >= deadline) return null;
     await new Promise((r) => setTimeout(r, stepMs));
@@ -261,7 +271,7 @@ async function execTask(task) {
     const diag = {};
     if (pl.entry) {
       const all = deepQuery(pl.entry, document);
-      const entries = all.map((e) => ({ node: e, rect: rectOf(e) })).filter((e) => e.rect[2] > 0 && e.rect[2] < 80);
+      const entries = all.map((e) => ({ node: e, rect: rectOf(e) })).filter((e) => e.rect[2] > 0 && e.rect[2] < 80 && visible(e.node));
       const ta = firstMatch(pl.input ? [pl.input] : []);
       const taR = ta ? ta.getBoundingClientRect() : null;
       const dist = (r) => (taR ? Math.hypot((r[0] + r[2] / 2) - (taR.x + taR.width / 2), (r[1] + r[3] / 2) - (taR.y + taR.height / 2)) : 0);
@@ -270,6 +280,7 @@ async function execTask(task) {
       let hit = ranked[0] || null;
       diag.entry_count = entries.length;
       if (!hit) hit = await findNode(pl, pl.entry, pl.menu_text);
+      if (!hit) return { status: "error", payload: { error: "NO_ENTRY", detail: "entry не видима в вьюпорте (off-screen копия)", diag } };
       if (hit) {
         const pt = hit.rect;
         diag.from = hit.from;

@@ -163,6 +163,8 @@ def submit_result(task_id, status, payload=None):
     task["result"] = {"status": str(status or ""), "payload": payload}
     if isinstance(payload, dict) and payload.get("error") == "ext_timeout":
         bridge_core.soft_log("ext_result", f"task_failed:ext_timeout task={task['task_id']}")
+    elif isinstance(payload, dict) and payload.get("error"):
+        bridge_core.soft_log("ext_result", f"error={payload['error']} task={task['task_id']}")
     PENDING.pop(task["tab_id"], None)
     EVENTS.setdefault(task["task_id"], threading.Event()).set()
     bridge_core.soft_log("ext_result", f"ok task={task['task_id']} status={status}")
