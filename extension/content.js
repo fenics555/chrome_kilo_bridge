@@ -195,6 +195,20 @@ async function execTask(task) {
             const c2 = await clickElement(item, "debugger");
             diag.click2 = c2 && c2.ok !== false ? "ok" : c2;
             if (c2 && c2.ok === false) return { status: "error", payload: c2 };
+          } else {
+            const norm = (s) => String(s || "").trim().toLowerCase();
+            const words = norm(pl.menu_text).split(/\s+/).filter((w) => w.length > 3).map((w) => w.slice(0, 4));
+            const cand = [...document.querySelectorAll("div,button,li,span")].find((e) => {
+              if (!e.offsetParent) return false;
+              const t = norm(e.textContent);
+              if (!words.every((w) => t.includes(w))) return false;
+              return ![...e.children].some((c) => words.every((w) => norm(c.textContent).includes(w)));
+            });
+            diag.menu_fallback = cand ? { text: cand.textContent.trim().slice(0, 40), rect: box(cand) } : null;
+            if (cand) {
+              const cf = await clickElement(cand, "debugger");
+              diag.clickf = cf && cf.ok !== false ? "ok" : cf;
+            }
           }
         }
       }
@@ -202,6 +216,7 @@ async function execTask(task) {
     const input = await waitMatch([pl.file_input], 3000, 150);
     if (!input) {
       const items = [...document.querySelectorAll(pl.menu_item || "[role=menuitem]")].map((x) => x.textContent.trim().slice(0, 60)).slice(0, 8);
+      diag.popups = [...document.querySelectorAll("[role=menu],[role=dialog],[role=listbox]")].map((x) => [x.getAttribute("role"), (x.textContent || "").trim().slice(0, 50)]).slice(0, 5);
       return { status: "error", payload: { error: "ATTACHMENT_UNSUPPORTED", detail: "file_input не появился за 3 с", diag, dom: { entry: !!firstMatch([pl.entry]), menuitems: items, file_inputs: document.querySelectorAll("input[type=file]").length } } };
     }
     const res = await post("main", { action: "setFiles", args: { selector: pl.file_input, files: task.payload.files } });
