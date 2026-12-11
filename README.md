@@ -10,19 +10,25 @@
 - Транспорт CDP — `cdp_chrome.py` (platform-профили, чтение, отправка, вложения).
 - Транспорты регистрируются через `register_transport()`; логика мостов в ядре отсутствует.
 
-## Команды движка (одни для всех мостов)
+## Команды движка (одни для всех рук)
 
-`status`, `send`, `read`, `send_file`, `send_files`, `pause`, `resume`, `report`, `journal`,
-`config`, `daemon`, `tabs`, `tab_select`, `tab_open`, `launch`, `policy`.
+`status`, `send`, `read`, `send_file`, `send_files`, `chip_remove`, `exec`, `pause`, `resume`,
+`report`, `journal`, `config`, `daemon`, `tabs`, `tab_select`, `tab_open`, `launch`,
+`policy` (+ служебный `ext_result` для расширения).
 
 ## Четыре моста (Закон №7)
 
 | Мост | Вход | Как |
 |---|---|---|
-| CLI | `python -X utf8 bridge_cli.py <cmd> [args] [--json]` | только `bridge_core.run` |
-| Файловый API | `api\in\*.json` → `api\out\*.json` (`bridge_api_adapter.py`, `tool.json`) | только `bridge_core.run` |
+| CLI | `python -X utf8 bridge_cli.py <cmd> [args] [--json]` | `bridge_client.call` |
+| Файловый API | `api\in\*.json` → `api\out\*.json` (`bridge_api_adapter.py`, `tool.json`) | `bridge_client.call` |
 | HTTP/UI | `http://127.0.0.1:11520` (резерв `11521`) | только `bridge_core.run` |
-| UI-пульт | `ui/index.html` + `ui/app.js` | ходит на `/api/*` HTTP-моста |
+| UI-пульт | `ui/index.html` + `ui/app.js` (для человека; ИИ не нужен) | ходит на `/api/*` HTTP-моста |
+
+Руки не исполняют ext-команды «у себя»: в режиме `transport_mode=ext` CLI и файловый API
+отправляют их живому пульту через `bridge_client.py` (расширение поллит только пульт).
+Локальные команды (`status`, `journal`, `report`, `config`, `policy`, `pause`, `resume`)
+исполняются в процессе. Пульт недоступен — честный `PULT_UNAVAILABLE`.
 
 Ответ HTTP всегда разбирать через корневой `ok`, содержимое — в `result`.
 
@@ -32,6 +38,37 @@
 - MV3-транспорт: расширение «Kilo Bridge MV3» (`extension/`) — long-poll на пульт 11520, trusted-click через `chrome.debugger`, файлы — `DataTransfer` в MAIN world. Без порта 9222 и без junction; CDP (`cdp_chrome.py`) — только fallback.
 - Junction `chrome_profile_main` снята 11.12.2026; `launch_main.bat` вынесен в урну `D:\AI\log\urn\trash_2026-12-11_bridge_cleanup\`.
 - `chrome_profile` (режим `bridge`) вынесен в урну как неиспользуемый.
+
+## Панель управления для ИИ (exec)
+
+Один обобщённый вход вместо набора частных кнопок: `POST /api/exec` (или
+`bridge_cli.py exec --action ...`). Действия:
+
+| action | Что делает | Аргументы |
+|---|---|---|
+| `query` | снимок DOM: `count/items{tag,rect,aria,text,visible}` | `selector`, `limit` |
+| `wait` | ждёт появления элемента | `selector`, `timeout_ms` |
+| `click` | доверенный клик (CDP) по элементу | `selector`, `timeout_ms`, `intercept_chooser` |
+| `hover` | доверенный `mouseMoved` | `selector`, `timeout_ms` |
+| `key` | нажатие клавиши | `key` (Enter/Escape/Tab/Backspace/Delete) |
+| `activate` | активировать вкладку и окно Chrome | — |
+
+Правила (условия работы, не обходы):
+- строго одна целевая вкладка; выбор — `/api/tabs/select`, перебор вкладок запрещён;
+- DevTools на целевой вкладке закрыт — иначе `chrome.debugger.attach` не цепляется;
+- Chrome на переднем плане — в фоне таймеры поллинга троттлятся (`PULT_UNAVAILABLE`, замерший `last_poll`);
+- `attach_file`: клик по пункту меню идёт с перехватом файлового диалога
+  (`Page.setInterceptFileChooserDialog`), поэтому нативное окно «Открытие» не появляется;
+- `history` Chrome не используется (решение владельца);
+- policy: `policy.yaml` + `owner_token` (`BRIDGE_OWNER_TOKEN` / `owner_token.txt`).
+
+Примеры:
+
+```powershell
+Invoke-RestMethod -Uri "http://127.0.0.1:11520/api/exec" -Method Post `
+  -Body '{"action":"query","selector":"textarea","limit":5}' -ContentType "application/json; charset=utf-8"
+python -X utf8 bridge_cli.py exec --action query --selector "textarea" --json
+```
 
 ## Платформы
 
@@ -64,6 +101,7 @@ Gitignored: `config.json`, `state.json`, `bridge_session.json`, `journal/`, `log
 ## Тесты
 
 - `python -X utf8 smoke_bridge.py` — сквозная приёмка четырёх мостов, CDP-мок, анти-петля.
+- `python -X utf8 tests\mock_ext.py` — ext-протокол (очередь/дубли/refresh), 22 проверки.
 - `tests/test_policy.py`, `test_attach_workaround.py`, `test_send_native_setter.py`,
   `test_http_port.py`, `test_ui_port.py`, `test_kilo_ro.py`, `test_loop_guard.py`, `test_gitignore_db.py`.
 
