@@ -95,7 +95,7 @@ async function execTask(task) {
     const input = firstMatch(pl && pl.input ? [pl.input] : p.input_selectors);
     if (!input) return { status: "error", payload: { error: "NO_INPUT" } };
     nativeSet(input, String(task.payload.text || ""));
-    const button = firstMatch(p.send_button_selectors);
+    const button = firstMatch((pl && pl.send_button ? [pl.send_button] : []).concat(p.send_button_selectors));
     if (!button) return { status: "error", payload: { error: "NO_SEND_BUTTON" } };
     const via = (pl && pl.click_via) || "js";
     if (via === "debugger") await clickElement(button, "debugger");
@@ -160,7 +160,7 @@ async function pollLoop() {
     try {
       const r = await chrome.runtime.sendMessage({ op: "poll" });
       const task = r && r.task;
-      if (task) {
+      if (task && !task.error && task.state !== "stale_after_reload") {
         let res;
         try { res = await execTask(task); } catch (e) { res = { status: "error", payload: { error: "exec failed: " + String(e && e.message) } }; }
         await chrome.runtime.sendMessage({ op: "result", task_id: task.task_id, status: res.status, payload: res.payload });

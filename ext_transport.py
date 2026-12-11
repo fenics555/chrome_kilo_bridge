@@ -9,7 +9,9 @@ bridge_core.run/ cmd_tabs / launch / tab_open идут сюда; CDP (cdp_chrome
 base64-чанки ≤4 МБ, sha256 сверяется на пульте после сборки.
 Запуск как часть пульта: python -X utf8 bridge_http.py
 """
+import hashlib
 import json
+import pathlib
 import threading
 import uuid
 
@@ -29,6 +31,19 @@ _LOCK = threading.Lock()
 
 def max_polls():
     return int(bridge_core.load_config().get("max_concurrent_polls", 12))
+
+
+def _files_payload(paths, chunk_max=4 * 1024 * 1024):
+    """Файлы -> JSON-serializable чанки base64 (расширение ФС не читает, SPEC §3.5)."""
+    out = []
+    for p in paths:
+        blob = pathlib.Path(p).read_bytes()
+        if len(blob) > chunk_max:
+            return None, {"error": "ATTACHMENT_CHUNK_TOO_LARGE", "file": str(p), "limit_mb": 4}
+        out.append({"name": pathlib.Path(p).name, "mime": "text/plain",
+                    "sha256": hashlib.sha256(blob).hexdigest(),
+                    "base64": __import__("base64").b64encode(blob).decode("ascii")})
+    return out, None
 
 
 def _seen(tab, client_id):
@@ -53,8 +68,10 @@ def enqueue(cmd, tab_id, payload=None, timeout=DEFAULT_TIMEOUT):
         if prev:
             st = TASKS[prev]["state"]
             if st == "stale_after_reload":
-                return {"cmd": cmd, "error": "DUPLICATE_SEND", "detail": f"task {prev} stale_after_reload"}
-            return {"cmd": cmd, "error": "DUPLICATE_SEND", "detail": f"pending task {prev} on tab {tab}"}
+                if cmd != "read":
+                    return {"cmd": cmd, "error": "DUPLICATE_SEND", "detail": f"task {prev} stale_after_reload"}
+            else:
+                return {"cmd": cmd, "error": "DUPLICATE_SEND", "detail": f"pending task {prev} on tab {tab}"}
         task = {"task_id": str(uuid.uuid4()), "state": "pending", "tab_id": tab,
                 "payload": {"cmd": cmd, **(payload or {})}}
         TASKS[task["task_id"]] = task
@@ -90,6 +107,10 @@ def poll(client_id, tab_id, wait=MAX_WAIT, op=None):
         tid = PENDING.get(tab)
         if tid:
             task = TASKS[tid]
+            if task["state"] == "stale_after_reload":
+                if op == "resume":
+                    return task
+                return {"error": "STALE_TASK", "task_id": task["task_id"]}
             if op == "resume" and task["state"] == "inflight":
                 task["state"] = "stale_after_reload"
             elif task["state"] == "pending":
@@ -134,6 +155,13 @@ def ext_transport(cmd, **kw):
         return {"error": "NO TAB SELECTED — укажи ext tab_id из /api/tabs"}
     if cmd == "ext_result":
         return submit_result(kw.get("task_id"), kw.get("status"), kw.get("payload"))
+    if cmd == "attach_file":
+        files, err = _files_payload(kw.get("paths") or [kw.get("path")])
+        if err:
+            return {"cmd": cmd, "error": err["error"], "detail": err.get("detail", "")}
+        return enqueue(cmd, kw.get("tab"), {"files": files, "text": kw.get("text")}, kw.get("timeout"))
+    if cmd == "chip_remove":
+        return enqueue(cmd, kw.get("tab"), {"name": kw.get("name")}, kw.get("timeout"))
     payload = {k: v for k, v in kw.items() if k not in ("tab", "timeout", "config", "capability")}
     return enqueue(cmd, kw.get("tab"), payload, kw.get("timeout") or DEFAULT_TIMEOUT)
 

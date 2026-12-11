@@ -25,7 +25,9 @@
     "[data-testid=\"sendButton\"]",
     ".send-button",
     "button[aria-label*=\"Отправ\"]",
-    "button[aria-label*=\"Send\"]"
+    "button[aria-label*=\"Send\"]",
+    "button[aria-label*=\"submit\"]",
+    "button[type=\"submit\"]"
   ],
   "leaf_rules": {
     "max_lift": 6,
