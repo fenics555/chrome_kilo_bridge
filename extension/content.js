@@ -41,6 +41,17 @@ async function waitMatch(selectors, timeoutMs, stepMs) {
   }
 }
 
+async function waitText(selector, text, timeoutMs, stepMs) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    for (const el of document.querySelectorAll(selector)) {
+      if (el.textContent.trim() === text) return el;
+    }
+    if (Date.now() >= deadline) return null;
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+}
+
 function post(op, args) {
   return chrome.runtime.sendMessage({ op: op, ...args });
 }
@@ -148,7 +159,7 @@ async function execTask(task) {
       if (entry) {
         await clickElement(entry, "debugger");
         if (pl.menu_text) {
-          const item = [...document.querySelectorAll(pl.menu_item || "[role=menuitem]")].find((x) => x.textContent.trim() === pl.menu_text);
+          const item = await waitText(pl.menu_item || "[role=menuitem]", pl.menu_text, 2500, 150);
           if (item) await clickElement(item, "debugger");
         }
       }

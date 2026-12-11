@@ -17,4 +17,12 @@ tk = d.get("tokens", {})
 used = tk.get("input", 0) + (tk.get("cache") or {}).get("read", 0)
 den = (d.get("limit") or {}).get("context") or LIMIT
 pct = used * 100.0 / den
-print(f"session={sid} used={used} limit={den} pct={pct:.1f}")
+KR = r"D:\AI\tools\agent\loop_watch\key_rule.json"
+band = None
+if os.path.exists(KR):
+    bands = json.load(open(KR, encoding="utf-8")).get("bands", {})
+    band = bands.get("ge_262144") if den >= 262144 else bands.get("le_131072")
+if band:
+    print(f"session={sid} used={used} limit={den} pct={pct:.1f} downshift {band['downshift']}% / стоп {band['stop']}%")
+else:
+    print(f"session={sid} used={used} limit={den} pct={pct:.1f}")
