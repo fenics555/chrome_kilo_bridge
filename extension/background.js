@@ -91,13 +91,15 @@ async function trustedEvent(tabId, kind, params) {
         });
       }
     } else if (kind === "key") {
+      const vk = { Enter: 13, Escape: 27, Tab: 9, Backspace: 8, Delete: 46 };
+      const key = vk[params.key] ? params.key : "Enter";
       await chrome.debugger.sendCommand(target, "Input.dispatchKeyEvent", {
-        type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r"
+        type: "keyDown", key: key, code: key, windowsVirtualKeyCode: vk[key], text: key === "Enter" ? "\r" : undefined
       });
       await chrome.debugger.sendCommand(target, "Input.dispatchKeyEvent", {
-        type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13
+        type: "keyUp", key: key, code: key, windowsVirtualKeyCode: vk[key]
       });
-    } else {
+    } else if (kind === "drag") {
       await chrome.debugger.sendCommand(target, "Input.dispatchDragEvent", {
         type: params.type || "drop", x: params.x, y: params.y
       });

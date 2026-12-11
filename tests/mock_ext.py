@@ -95,6 +95,23 @@ def main():
         check("POST /api/ext/result -> ответ ядра", res2.get("ok") and not res2.get("duplicate")
               and core.get("payload", {}).get("text") == "ответ ext", str(core)[:120])
 
+        # 2b. exec (обобщённая команда) -> task payload cmd=exec с args -> результат.
+        box_exec = {}
+        th_exec = threading.Thread(target=lambda: box_exec.update(bridge_core.run("exec", action="query", selector="body")))
+        th_exec.start()
+        time.sleep(0.2)
+        st, r = get("/api/ext/poll?wait=1&client_id=mock&tab_id=42")
+        task_exec = r.get("task") or {}
+        payload_exec = task_exec.get("payload") or {}
+        check("poll->task (payload cmd=exec)", payload_exec.get("cmd") == "exec"
+              and (payload_exec.get("args") or {}).get("action") == "query",
+              f"task={task_exec.get('task_id')}")
+        post("/api/ext/result", {"task_id": task_exec.get("task_id"), "status": "ok",
+                                 "payload": {"count": 1, "items": [{"tag": "body"}]}})
+        th_exec.join(timeout=5)
+        core_exec = box_exec.get("result") or {}
+        check("exec query -> ответ ядра", "count" in json.dumps(core_exec, ensure_ascii=False), str(core_exec)[:160])
+
         # 3. duplicate result.
         _, r3 = post("/api/ext/result", {"task_id": task.get("task_id"), "status": "ok", "payload": None})
         res3 = r3.get("result") or r3

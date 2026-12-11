@@ -86,7 +86,8 @@ if __name__ == "__main__":
 BRIDGE_SIGNATURE = "[BRIDGE:]"
 QUESTION_RE = re.compile(r"(готов|подтвердите|нужно решение|вопрос|ready to implement\?|\?\s*$)", re.I)
 COMMANDS = ["status", "send", "read", "send_file", "send_files", "pause", "resume", "report", "journal",
-            "config", "daemon", "tabs", "tab_select", "launch", "tab_open", "policy", "ext_result", "chip_remove"]
+            "config", "daemon", "tabs", "tab_select", "launch", "tab_open", "policy", "ext_result", "chip_remove", "exec"]
+EXEC_ACTIONS = ["query", "wait", "click", "hover", "key", "activate"]
 
 
 def utcnow():
@@ -647,11 +648,31 @@ def cmd_chip_remove(name="", **kw):
     return t("chip_remove", name=name, tab=get_state().get("selected_tab"))
 
 
+def cmd_exec(action="", selector="", key="", timeout_ms=3000, intercept_chooser=False, limit=20, **kw):
+    if load_config().get("transport_mode") != "ext":
+        return {"cmd": "exec", "error": "exec доступен только через ext-транспорт"}
+    act = str(action or "").strip().lower()
+    if act not in EXEC_ACTIONS:
+        return {"cmd": "exec", "error": "BAD_ACTION", "action": act, "actions": sorted(EXEC_ACTIONS)}
+    t = _TRANSPORTS.get("ext")
+    if t is None:
+        return {"cmd": "exec", "error": "ext transport not registered"}
+    if act in ("query", "wait", "click", "hover") and not str(selector or "").strip():
+        return {"cmd": "exec", "error": "NO_SELECTOR", "action": act}
+    args = {"action": act, "selector": str(selector or ""), "key": str(key or ""),
+            "timeout_ms": max(0, min(30000, int(timeout_ms or 0))),
+            "intercept_chooser": bool(intercept_chooser),
+            "limit": max(1, min(100, int(limit or 20)))}
+    wait_s = (args["timeout_ms"] / 1000.0) + 5 if act in ("wait", "click", "hover") else None
+    return t("exec", args=args, tab=get_state().get("selected_tab"), timeout=wait_s)
+
+
 HANDLERS = {"status": cmd_status, "report": cmd_report, "pause": cmd_pause, "resume": cmd_resume,
             "journal": cmd_journal, "config": cmd_config, "daemon": cmd_daemon,
             "tabs": cmd_tabs, "tab_select": cmd_tab_select, "launch": cmd_launch,
             "tab_open": cmd_tab_open, "send_file": cmd_send_file, "send_files": cmd_send_files,
-            "policy": cmd_policy, "ext_result": cmd_ext_result, "chip_remove": cmd_chip_remove}
+            "policy": cmd_policy, "ext_result": cmd_ext_result, "chip_remove": cmd_chip_remove,
+            "exec": cmd_exec}
 
 
 def run(cmd, **kw):

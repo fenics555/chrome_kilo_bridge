@@ -16,8 +16,10 @@ except Exception as exc:  # noqa: BLE001
 else:
     TRANSPORT_ERROR = ""
 
-USAGE = ("python -X utf8 bridge_cli.py <status|send|read|pause|resume|report|journal|config|"
-         "daemon|tabs|tab_select|launch|tab_open> [args] [--json]")
+USAGE = ("python -X utf8 bridge_cli.py <status|send|read|send_file|send_files|chip_remove|exec|pause|resume|"
+         "report|journal|config|daemon|tabs|tab_select|tab_open|launch|policy> [args] [--json]")
+BOOL_KEYS = {"intercept_chooser"}
+INT_KEYS = {"limit", "timeout_ms"}
 
 
 def parse(argv):
@@ -28,12 +30,16 @@ def parse(argv):
     rest, i = args[1:], 0
     while i < len(rest):
         if rest[i].startswith("--"):
-            key = rest[i][2:]
+            key = rest[i][2:].replace("-", "_")
+            if key in BOOL_KEYS:
+                kw[key] = True
+                i += 1
+                continue
             if key == "text":
                 kw[key] = " ".join(rest[i + 1:])
                 break
             if i + 1 < len(rest):
-                kw[key] = int(rest[i + 1]) if key == "limit" else rest[i + 1]
+                kw[key] = int(rest[i + 1]) if key in INT_KEYS else rest[i + 1]
                 if key == "profile" and cmd == "launch":
                     kw["profile_mode"] = kw[key]
                 i += 2
@@ -44,6 +50,8 @@ def parse(argv):
                 kw["url"] = rest[i]
             elif cmd == "send" and "text" not in kw:
                 kw["text"] = rest[i]
+            elif cmd == "exec" and "action" not in kw:
+                kw["action"] = rest[i]
             i += 1
     return cmd, kw, as_json
 

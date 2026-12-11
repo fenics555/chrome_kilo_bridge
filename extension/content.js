@@ -267,6 +267,46 @@ async function execTask(task) {
     return { status: res && res.ok ? "ok" : "error", payload: res };
   }
 
+  if (cmd === "exec") {
+    const a = task.payload.args || {};
+    const action = String(a.action || "");
+    const sel = a.selector ? [String(a.selector)] : [];
+    const tmo = Math.max(0, Math.min(30000, Number(a.timeout_ms || 3000)));
+    const info = (el) => {
+      const r = el.getBoundingClientRect();
+      return { tag: el.tagName.toLowerCase(), rect: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)],
+               aria: el.getAttribute("aria-label") || "", text: (el.textContent || "").trim().slice(0, 200), visible: !!el.offsetParent };
+    };
+    if (action === "query") {
+      if (!sel.length) return { status: "error", payload: { error: "NO_SELECTOR" } };
+      const els = [...document.querySelectorAll(sel[0])];
+      return { status: "ok", payload: { count: els.length, items: els.slice(0, Math.max(1, Math.min(100, Number(a.limit || 20)))).map(info) } };
+    }
+    if (action === "wait") {
+      if (!sel.length) return { status: "error", payload: { error: "NO_SELECTOR" } };
+      const el = await waitMatch(sel, tmo, 100);
+      return el ? { status: "ok", payload: info(el) } : { status: "error", payload: { error: "WAIT_TIMEOUT", selector: sel[0], timeout_ms: tmo } };
+    }
+    if (action === "click" || action === "hover") {
+      if (!sel.length) return { status: "error", payload: { error: "NO_SELECTOR" } };
+      const el = await waitMatch(sel, tmo, 100);
+      if (!el) return { status: "error", payload: { error: "NOT_FOUND", selector: sel[0], timeout_ms: tmo } };
+      const r = action === "click"
+        ? await clickElement(el, "debugger", { intercept_chooser: !!a.intercept_chooser })
+        : await (() => { const b = el.getBoundingClientRect(); return post("hover", { params: { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) } }); })();
+      return { status: r && r.ok !== false ? "ok" : "error", payload: { node: info(el), result: r || null } };
+    }
+    if (action === "key") {
+      const r = await post("key", { key: String(a.key || "Enter") });
+      return { status: r && r.ok ? "ok" : "error", payload: r || null };
+    }
+    if (action === "activate") {
+      const r = await post("activate", {});
+      return { status: r && r.ok ? "ok" : "error", payload: r || null };
+    }
+    return { status: "error", payload: { error: "BAD_ACTION", action: action } };
+  }
+
   return { status: "error", payload: { error: "unknown ext cmd: " + cmd } };
 }
 

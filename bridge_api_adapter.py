@@ -170,6 +170,28 @@ def h_launch(cmd):
 def h_tab_open(cmd):
     return okwrap(bridge_core.run("tab_open", url=str(cmd.get("url") or "")))
 
+def h_send_file(cmd):
+    return okwrap(bridge_core.run("send_file", path=str(cmd.get("path") or ""), text=str(cmd.get("text") or "")))
+
+def h_send_files(cmd):
+    raw = cmd.get("paths") or cmd.get("path") or []
+    paths = [p.strip() for p in raw.split(";") if p.strip()] if isinstance(raw, str) else [str(p) for p in raw if str(p).strip()]
+    return okwrap(bridge_core.run("send_files", paths=paths, text=str(cmd.get("text") or "")))
+
+def h_chip_remove(cmd):
+    return okwrap(bridge_core.run("chip_remove", name=str(cmd.get("name") or "")))
+
+def h_exec(cmd):
+    return okwrap(bridge_core.run("exec", action=str(cmd.get("action") or ""),
+                                  selector=str(cmd.get("selector") or ""),
+                                  key=str(cmd.get("key") or ""),
+                                  timeout_ms=int(cmd.get("timeout_ms") or 3000),
+                                  intercept_chooser=bool(cmd.get("intercept_chooser")),
+                                  limit=int(cmd.get("limit") or 20)))
+
+def h_policy(cmd):
+    return okwrap(bridge_core.run("policy", capability=str(cmd.get("capability") or "")))
+
 
 def build_api():
     api = FileApi()
@@ -188,6 +210,11 @@ def build_api():
     api.register("tab_select", h_tab_select, read=False)
     api.register("launch", h_launch, read=False)
     api.register("tab_open", h_tab_open, read=False)
+    api.register("send_file", h_send_file, read=False)
+    api.register("send_files", h_send_files, read=False)
+    api.register("chip_remove", h_chip_remove, read=False)
+    api.register("exec", h_exec, read=False)
+    api.register("policy", h_policy, read=True)
     return api
 
 
