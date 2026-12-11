@@ -36,11 +36,12 @@ window.__kbMain = function (action, args) {
       const input = document.querySelector(args.fileInput);
       if (!input) return { error: "NO_FILE_INPUT" };
       let zone = input;
-      for (let i = 0; i < 6 && zone && zone.parentElement; i++) zone = zone.parentElement;
-      const leaf = [...zone.querySelectorAll("*")].find((el) => {
+      for (let i = 0; i < 8 && zone && zone.parentElement; i++) zone = zone.parentElement;
+      const findLeaf = (root) => [...root.querySelectorAll("*")].find((el) => {
         const t = el.textContent.trim();
         return (t === args.name || t.includes(args.name)) && !el.querySelector("*");
       });
+      const leaf = findLeaf(zone) || findLeaf(document);
       if (!leaf) return { error: "NO_CHIP_LEAF", name: args.name, zone: zone.tagName.toLowerCase() + (zone.className ? "." + String(zone.className).trim().split(/\s+/)[0] : ""), file_inputs: document.querySelectorAll("input[type=file]").length };
       const chip = leaf.closest("[class]") || leaf.parentElement;
       const btn = chip && (chip.querySelector("button, [role=button], svg") || chip);
