@@ -200,6 +200,15 @@ def main():
               "[ADVISOR_DATA" in pay.get("text", "") and pay.get("raw") == "ответ модели"
               and pay.get("sha256") == bridge_core.sha("ответ модели") and pay.get("untrusted") is True
               and pay.get("node") == "div.mZJni", str(pay)[:120])
+        cj = (ROOT / "extension" / "content.js").read_text(encoding="utf-8")
+        bg = (ROOT / "extension" / "background.js").read_text(encoding="utf-8")
+        et = (ROOT / "ext_transport.py").read_text(encoding="utf-8")
+        sel = (ROOT / "extension" / "selectors.json").read_text(encoding="utf-8")
+        check("post-factum: content_present первичен", 'post_factum: "content_present"' in cj and '"primary": "content_present"' in sel)
+        check("withLease: deadline 9 с, TTL 11 с", "EXT_DEADLINE_MS = 9000" in bg and "LEASE_TTL_MS = 11000" in bg and "async function withLease" in bg)
+        check("ext_transport: task_failed:ext_timeout до pull-side", "EXT_DEADLINE = 9.0" in et and "task_failed:ext_timeout" in et)
+        check("204 не продлевает lease", "lease_deadline" in et and 'time.monotonic() > task["lease_deadline"]' in et)
+        check("poll без pending -> 204, не KeyError", "PENDING.get(tab)" in et and "TASKS[PENDING[tab]]" not in et)
     finally:
         srv.shutdown()
     emit(f"{GREEN if not FAILED else RED}[ИТОГ]{OFF} {TOTAL - FAILED}/{TOTAL} зелёных, FAILED={FAILED}")

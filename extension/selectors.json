@@ -2,6 +2,23 @@
   "pult": "http://127.0.0.1:11520",
   "poll_wait": 20,
   "chunk_max_mb": 4,
+  "shadow_default": "auto",
+  "refusal_codes": ["NO_ENTRY", "NO_OPENER", "NO_RECEIVER", "NO_POST_FACTUM", "debugger_conflict", "attach_timeout", "target_gone"],
+  "confirmation_default": {
+    "primary": "content_present",
+    "secondary": "editor_cleared",
+    "timeout_ms": 8000,
+    "pulls_max": 2,
+    "selectors": [
+      "[data-test-id=\"response-message-user\"]",
+      "[data-testid=\"user-message\"]",
+      "[data-testid=\"user-message-content\"]",
+      ".message-user",
+      ".user-message",
+      ".message-user-content",
+      "[data-test-id=\"message-user\"]"
+    ]
+  },
   "read_selectors": [
     "[data-test-id=\"response-message\"]",
     "[data-test-id=\"markdown\"]",
@@ -37,6 +54,8 @@
     "deepseek": {
       "file_input": "input[type=file]",
       "click_via": "js",
+      "shadow": "auto",
+      "confirmation": { "primary": "content_present", "secondary": "editor_cleared", "timeout_ms": 8000 },
       "drop_only": false,
       "max_files": 20,
       "max_file_mb": 100

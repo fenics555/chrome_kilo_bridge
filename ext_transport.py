@@ -13,12 +13,15 @@ import hashlib
 import json
 import pathlib
 import threading
+import time
 import uuid
 
 import bridge_core
 
 MAX_WAIT = 20
 DEFAULT_TIMEOUT = 10.0
+EXT_DEADLINE = 9.0
+LEASE_TTL = 11.0
 
 TASKS = {}
 PENDING = {}
@@ -73,6 +76,7 @@ def enqueue(cmd, tab_id, payload=None, timeout=DEFAULT_TIMEOUT):
             else:
                 return {"cmd": cmd, "error": "DUPLICATE_SEND", "detail": f"pending task {prev} on tab {tab}"}
         task = {"task_id": str(uuid.uuid4()), "state": "pending", "tab_id": tab,
+                "lease_deadline": time.monotonic() + LEASE_TTL,
                 "payload": {"cmd": cmd, **(payload or {})}}
         TASKS[task["task_id"]] = task
         PENDING[tab] = task["task_id"]
@@ -82,8 +86,9 @@ def enqueue(cmd, tab_id, payload=None, timeout=DEFAULT_TIMEOUT):
                                 "task_id": task["task_id"], "cmd": cmd,
                                 "detail": json.dumps(task["payload"], ensure_ascii=False)[:200]})
     op = "ext_attach" if cmd == "attach_file" else "ext_result"
-    if not ev.wait(float(timeout or DEFAULT_TIMEOUT)):
-        bridge_core.soft_log(op, "timeout=true task=" + task["task_id"])
+    if not ev.wait(min(float(timeout or DEFAULT_TIMEOUT), EXT_DEADLINE)):
+        bridge_core.soft_log(op, f"task_failed:ext_timeout task={task['task_id']}")
+        task["result"] = {"status": "error", "payload": {"error": "EXT_TIMEOUT", "detail": "lease deadline"}}
         return {"cmd": cmd, "error": "EXT_TIMEOUT", "timeout": True, "task_id": task["task_id"]}
     bridge_core.soft_log(op, "timeout=false task=" + task["task_id"] + " state=" + TASKS[task["task_id"]]["state"])
     done = TASKS[task["task_id"]]
@@ -113,6 +118,9 @@ def poll(client_id, tab_id, wait=MAX_WAIT, op=None):
         tid = PENDING.get(tab)
         if tid:
             task = TASKS[tid]
+            if task.get("lease_deadline") and time.monotonic() > task["lease_deadline"]:
+                bridge_core.soft_log("ext_poll", f"lease_expired task={task['task_id']} tab={tab}")
+                return {"error": "LEASE_EXPIRED", "task_id": task["task_id"]}
             if task["state"] == "stale_after_reload":
                 if op == "resume":
                     return task
@@ -125,7 +133,14 @@ def poll(client_id, tab_id, wait=MAX_WAIT, op=None):
         if not TAB_EVENTS.setdefault(tab, threading.Event()).wait(w):
             bridge_core.soft_log("ext_poll", f"204 tab={tab} wait={w}")
             return None
-        task = TASKS[PENDING[tab]]
+        tid = PENDING.get(tab)
+        if not tid:
+            bridge_core.soft_log("ext_poll", f"204 tab={tab}")
+            return None
+        task = TASKS[tid]
+        if task.get("lease_deadline") and time.monotonic() > task["lease_deadline"]:
+            bridge_core.soft_log("ext_poll", f"lease_expired task={task['task_id']} tab={tab}")
+            return {"error": "LEASE_EXPIRED", "task_id": task["task_id"]}
         if task["state"] == "pending":
             task["state"] = "inflight"
         bridge_core.soft_log("ext_poll", f"task={task['task_id']} tab={tab}")
@@ -146,6 +161,8 @@ def submit_result(task_id, status, payload=None):
         return {"error": "STALE_TASK", "detail": "повторная отправка запрещена (F5 без генерации)"}
     task["state"] = "done"
     task["result"] = {"status": str(status or ""), "payload": payload}
+    if isinstance(payload, dict) and payload.get("error") == "ext_timeout":
+        bridge_core.soft_log("ext_result", f"task_failed:ext_timeout task={task['task_id']}")
     PENDING.pop(task["tab_id"], None)
     EVENTS.setdefault(task["task_id"], threading.Event()).set()
     bridge_core.soft_log("ext_result", f"ok task={task['task_id']} status={status}")

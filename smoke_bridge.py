@@ -225,7 +225,7 @@ def main():
     cfg.update({"cdp_port": MOCK_PORT, "ui_port": HTTP_PORT, "kilo_db": str(FIXTURE_DB), "dry_run": True})
     bridge_core.CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
     CLIDIR.mkdir(parents=True, exist_ok=True)
-    for name in ("bridge_core.py", "bridge_cli.py", "kilo_bridge.py", "cdp_chrome.py"):
+    for name in ("bridge_core.py", "bridge_cli.py", "bridge_client.py", "kilo_bridge.py", "cdp_chrome.py"):
         shutil.copy(ROOT / name, CLIDIR / name)
     CLIDIR.joinpath("config.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 

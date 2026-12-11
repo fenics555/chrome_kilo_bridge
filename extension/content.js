@@ -30,12 +30,70 @@ function firstMatch(selectors) {
   return null;
 }
 
+function shadowMode(pl) {
+  return (pl && pl.shadow) || SEL.shadow_default || "auto";
+}
+
+function rectOf(el) {
+  const r = el.getBoundingClientRect();
+  return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)];
+}
+
+function deepQuery(selector, root) {
+  const out = [];
+  const walk = (node) => {
+    if (!node || node.nodeType !== 1) return;
+    if (node.matches && node.matches(selector)) out.push(node);
+    if (node.shadowRoot) walk(node.shadowRoot);
+    for (const c of node.children || []) walk(c);
+  };
+  walk(root || document);
+  return out;
+}
+
+async function cdpNodes(pl, selector, text) {
+  const r = await post("pierce", { selectors: [selector], text: text || "", need_rect: true });
+  return (r && r.nodes) || [];
+}
+
+async function findNode(pl, selector, text) {
+  const light = firstMatch([selector]);
+  if (light) return { from: "light", node: light, rect: rectOf(light) };
+  if (shadowMode(pl) === "open") {
+    const d = deepQuery(selector, document);
+    if (d.length) return { from: "open_shadow", node: d[d.length - 1], rect: rectOf(d[d.length - 1]) };
+    return null;
+  }
+  const nodes = await cdpNodes(pl, selector, text || "");
+  return nodes.length ? { from: "cdp", node: null, node_id: nodes[0].backend_node_id, rect: nodes[0].rect } : null;
+}
+
+async function waitNode(pl, selector, text, timeoutMs, stepMs) {
+  const norm = (s) => String(s || "").trim().toLowerCase();
+  const words = norm(text).split(/\s+/).filter((w) => w.length > 3).map((w) => w.slice(0, 4));
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    for (const el of deepQuery(selector, document)) {
+      const t = norm(el.textContent);
+      if (!words.length || norm(text) === t || words.every((w) => t.includes(w))) return { from: "light", node: el, rect: rectOf(el) };
+    }
+    if (shadowMode(pl) === "closed") {
+      const nodes = await cdpNodes(pl, selector, text);
+      if (nodes.length) return { from: "cdp", node: null, node_id: nodes[0].backend_node_id, rect: nodes[0].rect };
+    }
+    if (Date.now() >= deadline) return null;
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+}
+
 // bounded-wait: меню/файловый input раскрывается с задержкой (Google AI Mode ~1.2–1.5 с).
 async function waitMatch(selectors, timeoutMs, stepMs) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const el = firstMatch(selectors);
-    if (el) return el;
+    for (const s of selectors) {
+      const el = deepQuery(s, document)[0];
+      if (el) return el;
+    }
     if (Date.now() >= deadline) return null;
     await new Promise((r) => setTimeout(r, stepMs));
   }
@@ -58,8 +116,10 @@ async function waitText(selector, text, timeoutMs, stepMs) {
   }
 }
 
+let currentTaskId = "";
+
 function post(op, args) {
-  return chrome.runtime.sendMessage({ op: op, ...args });
+  return chrome.runtime.sendMessage({ op: op, task_id: currentTaskId, ...args });
 }
 
 function nativeSet(el, text) {
@@ -107,18 +167,20 @@ function findLeaf(fileName, input, button) {
   return null;
 }
 
-async function clickElement(el, via, extra) {
+async function clickElement(el, via, extra, coords) {
   if (via === "debugger") {
-    const r = el.getBoundingClientRect();
-    const resp = await post("click", { params: { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), intercept_chooser: !!(extra && extra.intercept_chooser) } });
+    const r = coords || rectOf(el);
+    const resp = await post("click", { params: { x: r[0] + Math.round(r[2] / 2), y: r[1] + Math.round(r[3] / 2), intercept_chooser: !!(extra && extra.intercept_chooser) } });
     if (!resp || resp.ok === false) return { ok: false, error: "TRUSTED_CLICK_FAILED", detail: resp && resp.error };
     return resp;
   }
+  if (!el) return { ok: false, error: "NO_NODE" };
   el.click();
   return { ok: true };
 }
 
 async function execTask(task) {
+  currentTaskId = String(task.task_id || "");
   const p = await loadSel();
   const pl = platform();
   const cmd = task.payload.cmd;
@@ -138,19 +200,37 @@ async function execTask(task) {
 
   if (cmd === "send") {
     const text = String(task.payload.text || "");
+    const conf = (pl && pl.confirmation) || SEL.confirmation_default || {};
+    const confSel = (conf.selectors || []).concat(pl && pl.read ? [pl.read] : []);
     const input = firstMatch(pl && pl.input ? [pl.input] : p.input_selectors);
     if (!input) return { status: "error", payload: { error: "NO_INPUT" } };
     nativeSet(input, text);
     input.focus();
-    const cleared = async () => {
-      for (let i = 0; i < 8; i++) {
-        await new Promise((r) => setTimeout(r, 150));
-        if (!String(input.value || "").trim()) return true;
+    const probe = () => {
+      for (const s of confSel) {
+        for (const el of deepQuery(s, document)) {
+          if (el === input || el.contains(input)) continue;
+          const t = String(el.textContent || "");
+          if (t.includes(text.slice(0, 60))) return { sel: selOf(el), text_len: t.length, from: shadowMode(pl) === "closed" ? "cdp" : "light" };
+        }
       }
-      return false;
+      return null;
+    };
+    const cleared = () => !String(input.value || input.textContent || "").trim();
+    const confirm = async (via, clicked) => {
+      const deadline = Date.now() + (conf.timeout_ms || 8000);
+      let cp = probe();
+      while (!cp && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 150));
+        cp = probe();
+      }
+      const cl = cleared();
+      if (cp) return { status: "ok", payload: { send_ok: true, via: via, clicked: clicked, content_present: cp, editor_cleared: cl, post_factum: "content_present" } };
+      const detail = cl ? "поле очистилось, сообщение в чате не подтверждено" : "поле не очистилось, сообщение в чате не подтверждено";
+      return { status: "error", payload: { error: "NO_POST_FACTUM", detail: detail, via: via, editor_cleared: cl, text_len: text.length } };
     };
     const k = await post("key", {});
-    if (k && k.ok && await cleared()) return { status: "ok", payload: { send_ok: true, via: "key" } };
+    if (k && k.ok) return await confirm("key", null);
     let button = firstMatch((pl && pl.send_button ? [pl.send_button] : []).concat(p.send_button_selectors));
     if (!button && pl && pl.composer) {
       const zone = input.closest(pl.composer);
@@ -159,11 +239,10 @@ async function execTask(task) {
         if (btns.length) button = btns[btns.length - 1];
       }
     }
-    if (!button) return { status: "error", payload: { error: "NO_POST_FACTUM", detail: "Enter не очистил поле, кнопки нет", text_len: text.length } };
+    if (!button) return { status: "error", payload: { error: "NO_POST_FACTUM", detail: "Enter не подтверждён, кнопки нет", text_len: text.length } };
     if ((pl && pl.click_via) === "debugger") await clickElement(button, "debugger");
     else button.click();
-    if (await cleared()) return { status: "ok", payload: { send_ok: true, via: "click", clicked: selOf(button) } };
-    return { status: "error", payload: { error: "NO_POST_FACTUM", detail: "поле не очистилось", clicked: selOf(button), text_len: text.length } };
+    return await confirm("click", selOf(button));
   }
 
   if (cmd === "attach_file") {
@@ -181,61 +260,58 @@ async function execTask(task) {
     // Qwen/Google: открыть меню «+» реальным кликом, пока file_input не появляется.
     const diag = {};
     if (pl.entry) {
-      const all = [...document.querySelectorAll(pl.entry)];
-      const entries = all.filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.width < 80; });
+      const all = deepQuery(pl.entry, document);
+      const entries = all.map((e) => ({ node: e, rect: rectOf(e) })).filter((e) => e.rect[2] > 0 && e.rect[2] < 80);
       const ta = firstMatch(pl.input ? [pl.input] : []);
       const taR = ta ? ta.getBoundingClientRect() : null;
-      const dist = (r) => (taR ? Math.hypot((r.x + r.width / 2) - (taR.x + taR.width / 2), (r.y + r.height / 2) - (taR.y + taR.height / 2)) : 0);
-      const box = (e) => { const r = e.getBoundingClientRect(); return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]; };
-      diag.entries = all.map((e) => ({ aria: (e.getAttribute("aria-label") || "").slice(0, 40), rect: box(e), vis: !!e.offsetParent, dist: Math.round(dist(e.getBoundingClientRect())) }));
-      const ranked = entries.map((e) => e).sort((a, b) => dist(a.getBoundingClientRect()) - dist(b.getBoundingClientRect()));
-      const entry = ranked[0] || null;
+      const dist = (r) => (taR ? Math.hypot((r[0] + r[2] / 2) - (taR.x + taR.width / 2), (r[1] + r[3] / 2) - (taR.y + taR.height / 2)) : 0);
+      diag.entries = all.map((e) => ({ aria: (e.getAttribute("aria-label") || "").slice(0, 40), rect: rectOf(e), vis: !!e.offsetParent, dist: Math.round(dist(rectOf(e))) }));
+      const ranked = entries.sort((a, b) => dist(a.rect) - dist(b.rect));
+      let hit = ranked[0] || null;
       diag.entry_count = entries.length;
-      if (entry) {
-        const er = entry.getBoundingClientRect();
-        diag.rect = [Math.round(er.x), Math.round(er.y), Math.round(er.width), Math.round(er.height)];
+      if (!hit) hit = await findNode(pl, pl.entry, pl.menu_text);
+      if (hit) {
+        const pt = hit.rect;
+        diag.from = hit.from;
+        diag.rect = pt;
         diag.focus = document.hasFocus();
         diag.vis = document.visibilityState;
-        const svg = entry.querySelector("svg");
-        const sr = svg ? svg.getBoundingClientRect() : null;
-        const hit = (svg && sr && sr.width > 0 && sr.height > 0) ? svg : entry;
-        const hr = hit.getBoundingClientRect();
-        const cx = Math.round(hr.x + hr.width / 2);
-        const cy = Math.round(hr.y + hr.height / 2);
-        diag.hit_rect = box(hit);
+        const cx = pt[0] + Math.round(pt[2] / 2);
+        const cy = pt[1] + Math.round(pt[3] / 2);
+        diag.hit_rect = pt;
         diag.click_pt = [cx, cy];
-        const c1 = await clickElement(hit, "debugger");
+        const c1 = await clickElement(hit.node, "debugger", null, pt);
         diag.click1 = c1 && c1.ok !== false ? "ok" : c1;
         if (c1 && c1.ok === false) return { status: "error", payload: c1 };
         if (pl.menu_text) {
-          let item = await waitText(pl.menu_item || "[role=menuitem]", pl.menu_text, 2500, 150);
+          let item = await waitNode(pl, pl.menu_item || "[role=menuitem]", pl.menu_text, 2500, 150);
           diag.menu = item ? "found" : "none";
           if (!item) {
-            const pt = document.elementFromPoint(cx, cy);
-            diag.at_point = pt ? pt.tagName.toLowerCase() + " " + (pt.getAttribute("aria-label") || "") : null;
-            diag.expanded = entry.getAttribute("aria-expanded");
+            const at = document.elementFromPoint(cx, cy);
+            diag.at_point = at ? at.tagName.toLowerCase() + " " + (at.getAttribute("aria-label") || "") : null;
+            if (hit.node) diag.expanded = hit.node.getAttribute("aria-expanded");
             if (ta) ta.focus();
-            const c3 = await clickElement(hit, "debugger");
+            const c3 = await clickElement(hit.node, "debugger", null, pt);
             diag.click3 = c3 && c3.ok !== false ? "ok" : c3;
-            item = await waitText(pl.menu_item || "[role=menuitem]", pl.menu_text, 1500, 150);
+            item = await waitNode(pl, pl.menu_item || "[role=menuitem]", pl.menu_text, 1500, 150);
             diag.menu2 = item ? "found" : "none";
           }
           if (item) {
-            const c2 = await clickElement(item, "debugger", { intercept_chooser: true });
+            const c2 = await clickElement(item.node, "debugger", { intercept_chooser: true }, item.rect);
             diag.click2 = c2 && c2.ok !== false ? "ok" : c2;
             if (c2 && c2.ok === false) return { status: "error", payload: c2 };
           } else {
             const norm = (s) => String(s || "").trim().toLowerCase();
             const words = norm(pl.menu_text).split(/\s+/).filter((w) => w.length > 3).map((w) => w.slice(0, 4));
-            const cand = [...document.querySelectorAll("div,button,li,span")].find((e) => {
+            const cand = deepQuery("div,button,li,span", document).find((e) => {
               if (!e.offsetParent) return false;
               const t = norm(e.textContent);
               if (!words.every((w) => t.includes(w))) return false;
               return ![...e.children].some((c) => words.every((w) => norm(c.textContent).includes(w)));
             });
-            diag.menu_fallback = cand ? { text: cand.textContent.trim().slice(0, 40), rect: box(cand) } : null;
+            diag.menu_fallback = cand ? { text: cand.textContent.trim().slice(0, 40), rect: rectOf(cand) } : null;
             if (cand) {
-              const cf = await clickElement(cand, "debugger", { intercept_chooser: true });
+              const cf = await clickElement(cand, "debugger", { intercept_chooser: true }, rectOf(cand));
               diag.clickf = cf && cf.ok !== false ? "ok" : cf;
             }
           }
@@ -246,7 +322,7 @@ async function execTask(task) {
     if (!input) {
       const items = [...document.querySelectorAll(pl.menu_item || "[role=menuitem]")].map((x) => x.textContent.trim().slice(0, 60)).slice(0, 8);
       diag.popups = [...document.querySelectorAll("[role=menu],[role=dialog],[role=listbox]")].map((x) => [x.getAttribute("role"), (x.textContent || "").trim().slice(0, 50)]).slice(0, 5);
-      diag.iframes = [...document.querySelectorAll("iframe")].map((f) => ({ src: String(f.src || "").slice(0, 50), vis: !!f.offsetParent, rect: box(f) })).slice(0, 5);
+      diag.iframes = [...document.querySelectorAll("iframe")].map((f) => ({ src: String(f.src || "").slice(0, 50), vis: !!f.offsetParent, rect: rectOf(f) })).slice(0, 5);
       return { status: "error", payload: { error: "ATTACHMENT_UNSUPPORTED", detail: "file_input не появился за 3 с", diag, dom: { entry: !!firstMatch([pl.entry]), menuitems: items, file_inputs: document.querySelectorAll("input[type=file]").length } } };
     }
     const res = await post("main", { action: "setFiles", args: { selector: pl.file_input, files: task.payload.files } });

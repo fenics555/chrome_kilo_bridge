@@ -17,6 +17,99 @@ async function loadClient() {
   return clientId;
 }
 
+const LEASES = new Map();
+const EXT_DEADLINE_MS = 9000;
+const LEASE_TTL_MS = 11000;
+const ATTACH_TIMEOUT_MS = 2000;
+const ATTACH_RETRY_MS = 500;
+const DETACH_DEADLINE_MS = 500;
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function callWithTimeout(promise, ms) {
+  return Promise.race([
+    promise,
+    new Promise((resolve, reject) => setTimeout(() => reject(new Error("attach_timeout")), ms))
+  ]);
+}
+
+function classifyError(e) {
+  const m = String((e && e.message) || e || "");
+  if (/already attached/i.test(m)) return "debugger_conflict";
+  if (/does not exist|no such target/i.test(m)) return "target_gone";
+  if (/timeout/i.test(m)) return "attach_timeout";
+  return m || "unknown";
+}
+
+async function acquireLease(tabId, taskId) {
+  const cur = LEASES.get(tabId);
+  if (cur && cur.task_id !== taskId) return { error: "debugger_conflict", owner: cur.task_id };
+  if (cur) return cur;
+  let last = "attach_timeout";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const lease = { tab_id: tabId, task_id: taskId, deadline: Date.now() + EXT_DEADLINE_MS, ttl_ms: LEASE_TTL_MS, attached: false };
+      LEASES.set(tabId, lease);
+      await callWithTimeout(chrome.debugger.attach({ tabId: tabId }, "1.3"), ATTACH_TIMEOUT_MS);
+      lease.attached = true;
+      return lease;
+    } catch (e) {
+      last = classifyError(e);
+      LEASES.delete(tabId);
+      if (last !== "attach_timeout" || attempt === 1) break;
+      await sleep(ATTACH_RETRY_MS);
+    }
+  }
+  return { error: last };
+}
+
+async function releaseLease(lease) {
+  if (lease.attached) {
+    try {
+      await callWithTimeout(chrome.debugger.detach({ tabId: lease.tab_id }), DETACH_DEADLINE_MS);
+    } catch {
+      /* сессия уже закрыта */
+    }
+  }
+  if (LEASES.get(lease.tab_id) === lease) LEASES.delete(lease.tab_id);
+}
+
+async function withLease(tabId, taskId, run) {
+  const lease = await acquireLease(tabId, taskId);
+  if (lease.error) return { ok: false, error: lease.error };
+  if (Date.now() >= lease.deadline) {
+    await releaseLease(lease);
+    return { ok: false, error: "ext_timeout" };
+  }
+  try {
+    return await run({ tabId: tabId });
+  } catch (e) {
+    return { ok: false, error: classifyError(e) };
+  } finally {
+    await releaseLease(lease);
+  }
+}
+
+async function pierceSnapshot(target, selectors, text) {
+  const norm = (s) => String(s || "").trim().toLowerCase();
+  const words = norm(text).split(/\s+/).filter((w) => w.length > 3).map((w) => w.slice(0, 4));
+  const doc = await chrome.debugger.sendCommand(target, "DOM.getDocument", { depth: -1, pierce: true });
+  const nodes = [];
+  for (const sel of (selectors || [])) {
+    const q = await chrome.debugger.sendCommand(target, "DOM.querySelector", { nodeId: doc.root.nodeId, selector: sel });
+    if (!q || !q.nodeId) continue;
+    const box = await chrome.debugger.sendCommand(target, "DOM.getBoxModel", { nodeId: q.nodeId }).catch(() => null);
+    const html = await chrome.debugger.sendCommand(target, "DOM.getOuterHTML", { nodeId: q.nodeId }).catch(() => "");
+    const t = norm(html);
+    if (words.length && !words.every((w) => t.includes(w))) continue;
+    const rect = box && box.model ? [box.model.content[0], box.model.content[1], box.model.content[2] - box.model.content[0], box.model.content[3] - box.model.content[1]] : null;
+    nodes.push({ backend_node_id: q.nodeId, rect: rect, text: String(html || "").slice(0, 200) });
+  }
+  return { ok: true, nodes: nodes };
+}
+
 async function apiPoll(op, tabId, wait) {
   const u = new URL(PULT + "/api/ext/poll");
   u.searchParams.set("wait", String(wait || WAIT));
@@ -69,9 +162,14 @@ async function runMain(tabId, action, args) {
   return (inj && inj[0] && inj[0].result) || null;
 }
 
-async function trustedEvent(tabId, kind, params) {
+async function trustedEvent(tabId, kind, params, taskId) {
   const target = { tabId: tabId };
-  await chrome.debugger.attach(target, "1.3");
+  const lease = await acquireLease(tabId, taskId);
+  if (lease.error) return { ok: false, error: lease.error };
+  if (Date.now() >= lease.deadline) {
+    await releaseLease(lease);
+    return { ok: false, error: "ext_timeout" };
+  }
   try {
     if (params.intercept_chooser) {
       await chrome.debugger.sendCommand(target, "Page.enable");
@@ -102,7 +200,7 @@ async function trustedEvent(tabId, kind, params) {
       });
     }
   } finally {
-    await chrome.debugger.detach(target);
+    await releaseLease(lease);
   }
   return { ok: true };
 }
@@ -157,7 +255,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       } else if (msg.op === "tabs" && sender.tab) {
         sendResponse(await tabsOp(msg.action, { ...(msg.params || {}), tab_id: (msg.params && msg.params.tab_id) || sender.tab.id }));
       } else if ((msg.op === "click" || msg.op === "drag" || msg.op === "key" || msg.op === "hover") && sender.tab) {
-        sendResponse(await trustedEvent(sender.tab.id, msg.op, msg.params || {}));
+        sendResponse(await trustedEvent(sender.tab.id, msg.op, msg.params || {}, msg.task_id));
+      } else if (msg.op === "pierce" && sender.tab) {
+        sendResponse(await withLease(sender.tab.id, msg.task_id, (target) => pierceSnapshot(target, msg.selectors, msg.text)));
       } else {
         sendResponse({ ok: false, error: "unknown op: " + msg.op });
       }
