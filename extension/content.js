@@ -42,10 +42,16 @@ async function waitMatch(selectors, timeoutMs, stepMs) {
 }
 
 async function waitText(selector, text, timeoutMs, stepMs) {
+  const norm = (s) => String(s || "").trim().toLowerCase();
+  const words = norm(text).split(/\s+/).filter((w) => w.length > 3).map((w) => w.slice(0, 4));
+  const matches = (t) => {
+    if (norm(t) === norm(text)) return true;
+    return words.length > 0 && words.every((w) => norm(t).includes(w));
+  };
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     for (const el of document.querySelectorAll(selector)) {
-      if (el.textContent.trim() === text) return el;
+      if (matches(el.textContent)) return el;
     }
     if (Date.now() >= deadline) return null;
     await new Promise((r) => setTimeout(r, stepMs));
@@ -163,12 +169,18 @@ async function execTask(task) {
         if (c1 && c1.ok === false) return { status: "error", payload: c1 };
         if (pl.menu_text) {
           const item = await waitText(pl.menu_item || "[role=menuitem]", pl.menu_text, 2500, 150);
-          if (item) await clickElement(item, "debugger");
+          if (item) {
+            const c2 = await clickElement(item, "debugger");
+            if (c2 && c2.ok === false) return { status: "error", payload: c2 };
+          }
         }
       }
     }
-    const input = await waitMatch([pl.file_input], 2500, 150);
-    if (!input) return { status: "error", payload: { error: "ATTACHMENT_UNSUPPORTED", detail: "file_input не появился за 2.5 с после меню" } };
+    const input = await waitMatch([pl.file_input], 3000, 150);
+    if (!input) {
+      const items = [...document.querySelectorAll(pl.menu_item || "[role=menuitem]")].map((x) => x.textContent.trim().slice(0, 60));
+      return { status: "error", payload: { error: "ATTACHMENT_UNSUPPORTED", detail: "file_input не появился за 3 с", dom: { entry: !!firstMatch([pl.entry]), menuitems: items, file_inputs: document.querySelectorAll("input[type=file]").length } } };
+    }
     const res = await post("main", { action: "setFiles", args: { selector: pl.file_input, files: task.payload.files } });
     if (res && res.error) return { status: "error", payload: res };
     const button = firstMatch(p.send_button_selectors);
