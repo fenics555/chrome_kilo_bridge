@@ -276,7 +276,7 @@ async function execTask(task) {
     }
     const res = await post("main", { action: "chipRemove", args: { name: name, fileInput: pl && pl.file_input } });
     let still = true;
-    for (let i = 0; i < 15; i++) {
+    for (let i = 0; i < 25; i++) {
       await new Promise((r2) => setTimeout(r2, 100));
       if (!findLeaf()) { still = false; break; }
     }
