@@ -267,7 +267,15 @@ async function execTask(task) {
       const t = el.textContent.trim();
       return (t === name || t.includes(name)) && !el.querySelector("*");
     });
-    const leaf = findLeaf();
+    const ariaCtl = [...document.querySelectorAll("[aria-label],[title]")].find((el) => {
+      const s = (el.getAttribute("aria-label") || "") + " " + (el.getAttribute("title") || "");
+      return /удал|remove|убрать/i.test(s) && s.includes(name) && el.offsetParent !== null;
+    });
+    const ariaStill = () => [...document.querySelectorAll("[aria-label],[title]")].some((el) => {
+      const s = (el.getAttribute("aria-label") || "") + " " + (el.getAttribute("title") || "");
+      return /удал|remove|убрать/i.test(s) && s.includes(name) && el.offsetParent !== null;
+    });
+    const leaf = ariaCtl || findLeaf();
     const chip = leaf ? (leaf.closest("button, [role=button]") || leaf.parentElement) : null;
     if (chip) {
       const r = chip.getBoundingClientRect();
@@ -275,10 +283,11 @@ async function execTask(task) {
       await new Promise((r2) => setTimeout(r2, 300));
     }
     const res = await post("main", { action: "chipRemove", args: { name: name, fileInput: pl && pl.file_input } });
+    const verify = ariaCtl ? ariaStill : () => !!findLeaf();
     let still = true;
     for (let i = 0; i < 25; i++) {
       await new Promise((r2) => setTimeout(r2, 100));
-      if (!findLeaf()) { still = false; break; }
+      if (!verify()) { still = false; break; }
     }
     if (res) { res.hover = !!chip; res.removed = !still; }
     if (res && res.ok && still) return { status: "error", payload: { error: "CHIP_STILL_PRESENT", clicked: res.clicked, name: name, dump: res.dump, hover: !!chip } };

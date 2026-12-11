@@ -91,7 +91,8 @@ def enqueue(cmd, tab_id, payload=None, timeout=DEFAULT_TIMEOUT):
     if cmd == "read" and isinstance(res, dict) and isinstance(res.get("payload"), dict) and res["payload"].get("text"):
         raw = res["payload"]["text"]
         env = bridge_core.advisor_envelope(raw, source="ext:" + tab)
-        res = {"status": res.get("status"), "payload": {**env, "node": res["payload"].get("node")}}
+        extra = {k: v for k, v in res["payload"].items() if k not in ("text", "raw")}
+        res = {"status": res.get("status"), "payload": {**env, "node": res["payload"].get("node"), **extra}}
     return {"cmd": cmd, "task_id": task["task_id"], "state": done["state"],
             "result": res, "ext_tab_id": tab}
 
