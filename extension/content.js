@@ -153,7 +153,7 @@ async function execTask(task) {
 
   if (cmd === "attach_file") {
     if (!pl) return { status: "error", payload: { error: "ATTACHMENT_UNSUPPORTED" } };
-    await post("activate", {});
+    await Promise.race([post("activate", {}).catch(() => null), new Promise((r) => setTimeout(r, 300))]);
     if (pl.drop_only) {
       const zone = firstMatch([pl.drop_zone]);
       if (!zone) return { status: "error", payload: { error: "ATTACHMENT_UNSUPPORTED", detail: "drop-only зона не найдена" } };
