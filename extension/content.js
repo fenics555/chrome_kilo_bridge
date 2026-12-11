@@ -124,19 +124,33 @@ async function execTask(task) {
   const cmd = task.payload.cmd;
 
   if (cmd === "read") {
-    return { status: "ok", payload: readAnswer(pl) };
+    let prev = null, cur = null;
+    for (let i = 0; i < 8; i++) {
+      cur = readAnswer(pl);
+      const t = (cur && cur.text) || "";
+      if (t && t === prev) return { status: "ok", payload: { ...cur, stable: true } };
+      prev = t;
+      await new Promise((r) => setTimeout(r, 600));
+    }
+    const last = cur || readAnswer(pl);
+    return { status: "ok", payload: { ...last, stable: false } };
   }
 
   if (cmd === "send") {
+    const text = String(task.payload.text || "");
     const input = firstMatch(pl && pl.input ? [pl.input] : p.input_selectors);
     if (!input) return { status: "error", payload: { error: "NO_INPUT" } };
-    nativeSet(input, String(task.payload.text || ""));
-    const via = (pl && pl.click_via) || "js";
-    if (via === "debugger") {
-      input.focus();
-      const k = await post("key", {});
-      if (k && k.ok) return { status: "ok", payload: { send_ok: true, via: "key" } };
-    }
+    nativeSet(input, text);
+    input.focus();
+    const cleared = async () => {
+      for (let i = 0; i < 8; i++) {
+        await new Promise((r) => setTimeout(r, 150));
+        if (!String(input.value || "").trim()) return true;
+      }
+      return false;
+    };
+    const k = await post("key", {});
+    if (k && k.ok && await cleared()) return { status: "ok", payload: { send_ok: true, via: "key" } };
     let button = firstMatch((pl && pl.send_button ? [pl.send_button] : []).concat(p.send_button_selectors));
     if (!button && pl && pl.composer) {
       const zone = input.closest(pl.composer);
@@ -145,10 +159,11 @@ async function execTask(task) {
         if (btns.length) button = btns[btns.length - 1];
       }
     }
-    if (!button) return { status: "error", payload: { error: "NO_SEND_BUTTON", detail: "key Enter не прошёл" } };
-    if (via === "debugger") await clickElement(button, "debugger");
+    if (!button) return { status: "error", payload: { error: "NO_POST_FACTUM", detail: "Enter не очистил поле, кнопки нет", text_len: text.length } };
+    if ((pl && pl.click_via) === "debugger") await clickElement(button, "debugger");
     else button.click();
-    return { status: "ok", payload: { send_ok: true, via: via, clicked: selOf(button) } };
+    if (await cleared()) return { status: "ok", payload: { send_ok: true, via: "click", clicked: selOf(button) } };
+    return { status: "error", payload: { error: "NO_POST_FACTUM", detail: "поле не очистилось", clicked: selOf(button), text_len: text.length } };
   }
 
   if (cmd === "attach_file") {
