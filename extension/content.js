@@ -49,9 +49,14 @@ function nativeSet(el, text) {
 
 function readAnswer(p) {
   const sel = (p && p.read) ? [p.read] : SEL.read_selectors;
-  const el = firstMatch(sel);
-  if (!el) return { error: "NO_READ_NODE" };
-  return { text: (el.textContent || "").trim(), node: selOf(el) };
+  for (const s of sel) {
+    const els = document.querySelectorAll(s);
+    if (els.length) {
+      const el = els[els.length - 1];
+      return { text: (el.textContent || "").trim(), node: selOf(el) };
+    }
+  }
+  return { error: "NO_READ_NODE" };
 }
 
 function selOf(el) {
