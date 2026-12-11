@@ -48,7 +48,8 @@ function nativeSet(el, text) {
 }
 
 function readAnswer(p) {
-  const el = firstMatch(SEL.read_selectors);
+  const sel = (p && p.read) ? [p.read] : SEL.read_selectors;
+  const el = firstMatch(sel);
   if (!el) return { error: "NO_READ_NODE" };
   return { text: (el.textContent || "").trim(), node: selOf(el) };
 }

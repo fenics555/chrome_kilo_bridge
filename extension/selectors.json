@@ -40,6 +40,8 @@
       "max_file_mb": 100
     },
     "google": {
+      "input": "textarea.ITIRGe",
+      "read": ".mZJni",
       "entry": "button[aria-label*=\"Добавите файлы\"]",
       "menu_item": "[role=\"menuitem\"]",
       "menu_text": "Добавить файлы",
