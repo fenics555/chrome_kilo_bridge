@@ -73,7 +73,13 @@ def main(argv=None):
     if kw.get("_cli_error"):
         res = {"cmd": cmd, "error": kw.pop("_cli_error")}
     else:
-        wait = (int(kw.get("timeout_ms") or 3000) / 1000.0 + 10) if cmd == "exec" else None
+        wait = None
+        if cmd == "exec":
+            act = str(kw.get("action") or "").lower()
+            if act == "watch":
+                wait = int(kw.get("duration_ms") or 5000) / 1000.0 + 25
+            else:
+                wait = int(kw.get("timeout_ms") or 3000) / 1000.0 + 10
         res = bridge_client.call(cmd, timeout=wait, **kw)
     if TRANSPORT_ERROR:
         res["transport_import_error"] = TRANSPORT_ERROR
