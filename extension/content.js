@@ -107,10 +107,10 @@ function findLeaf(fileName, input, button) {
   return null;
 }
 
-async function clickElement(el, via) {
+async function clickElement(el, via, extra) {
   if (via === "debugger") {
     const r = el.getBoundingClientRect();
-    const resp = await post("click", { params: { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) } });
+    const resp = await post("click", { params: { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), intercept_chooser: !!(extra && extra.intercept_chooser) } });
     if (!resp || resp.ok === false) return { ok: false, error: "TRUSTED_CLICK_FAILED", detail: resp && resp.error };
     return resp;
   }
@@ -206,7 +206,7 @@ async function execTask(task) {
             diag.menu2 = item ? "found" : "none";
           }
           if (item) {
-            const c2 = await clickElement(item, "debugger");
+            const c2 = await clickElement(item, "debugger", { intercept_chooser: true });
             diag.click2 = c2 && c2.ok !== false ? "ok" : c2;
             if (c2 && c2.ok === false) return { status: "error", payload: c2 };
           } else {
@@ -220,7 +220,7 @@ async function execTask(task) {
             });
             diag.menu_fallback = cand ? { text: cand.textContent.trim().slice(0, 40), rect: box(cand) } : null;
             if (cand) {
-              const cf = await clickElement(cand, "debugger");
+              const cf = await clickElement(cand, "debugger", { intercept_chooser: true });
               diag.clickf = cf && cf.ok !== false ? "ok" : cf;
             }
           }

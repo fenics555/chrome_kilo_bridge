@@ -73,6 +73,10 @@ async function trustedEvent(tabId, kind, params) {
   const target = { tabId: tabId };
   await chrome.debugger.attach(target, "1.3");
   try {
+    if (params.intercept_chooser) {
+      await chrome.debugger.sendCommand(target, "Page.enable");
+      await chrome.debugger.sendCommand(target, "Page.setInterceptFileChooserDialog", { enabled: true });
+    }
     if (kind === "mouse" || kind === "click") {
       await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", {
         type: "mouseMoved", x: params.x, y: params.y, button: "none", buttons: 0
