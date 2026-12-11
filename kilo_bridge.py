@@ -41,8 +41,18 @@ def target_session(conn, config=None):
         row = conn.execute("SELECT id FROM session WHERE id=?", (ts,)).fetchone()
         if row:
             return row[0]
-    row = conn.execute("SELECT id FROM session WHERE parent_id IS NULL ORDER BY time_updated DESC LIMIT 1").fetchone()
-    return row[0] if row else None
+    # 10.12.2026 (консилиум 25 раундов, слово владельца): селектор «последняя писавшая сессия»
+    # (ORDER BY time_updated/time_created DESC) запрещён (.clinerules §1.7).
+    # bridge_session.json — только кэш ПОДТВЖДЁННОГО sid; нет подтверждённого sid -> None, не угадывать.
+    p = bridge_core.ROOT / "bridge_session.json"
+    if p.exists():
+        try:
+            cached = json.loads(p.read_text(encoding="utf-8")).get("session_id")
+            if cached and conn.execute("SELECT id FROM session WHERE id=?", (cached,)).fetchone():
+                return cached
+        except Exception:
+            pass
+    return None
 
 
 def read_step_finish(conn, config=None, update_state=True):

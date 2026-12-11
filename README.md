@@ -29,8 +29,8 @@
 ## Запуск
 
 - Пульт: **`launch_pult.bat`** (кэш Python — в `.cache\pycache`, очищается при старте) или `python -X utf8 bridge_http.py [port]`.
-- Chrome с CDP: `launch_main.bat` (основной профиль, порт 9222) или `launch` из моста.
-- `chrome_profile_main` — **junction** на реальный профиль Chrome; не удалять.
+- MV3-транспорт: расширение «Kilo Bridge MV3» (`extension/`) — long-poll на пульт 11520, trusted-click через `chrome.debugger`, файлы — `DataTransfer` в MAIN world. Без порта 9222 и без junction; CDP (`cdp_chrome.py`) — только fallback.
+- Junction `chrome_profile_main` снята 11.12.2026; `launch_main.bat` вынесен в урну `D:\AI\log\urn\trash_2026-12-11_bridge_cleanup\`.
 - `chrome_profile` (режим `bridge`) вынесен в урну как неиспользуемый.
 
 ## Платформы

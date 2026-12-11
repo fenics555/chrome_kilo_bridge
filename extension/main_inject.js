@@ -32,6 +32,20 @@ window.__kbMain = function (action, args) {
       return { ok: true, count: input.files.length };
     }
 
+    if (action === "chipRemove") {
+      const input = document.querySelector(args.fileInput);
+      if (!input) return { error: "NO_FILE_INPUT" };
+      let zone = input;
+      for (let i = 0; i < 6 && zone && zone.parentElement; i++) zone = zone.parentElement;
+      const leaf = [...zone.querySelectorAll("*")].find((el) => el.textContent.trim() === args.name && !el.querySelector("*"));
+      if (!leaf) return { error: "NO_CHIP_LEAF", name: args.name };
+      const chip = leaf.closest("[class]") || leaf.parentElement;
+      const btn = chip && (chip.querySelector("button, [role=button], svg") || chip);
+      if (!btn) return { error: "NO_CHIP_BUTTON", name: args.name };
+      btn.click();
+      return { ok: true, clicked: btn.tagName.toLowerCase(), name: args.name, leaf: leaf.tagName.toLowerCase() };
+    }
+
     if (action === "dropData") {
       const dt = new DataTransfer();
       for (const f of buildFiles(args.files)) dt.items.add(f);

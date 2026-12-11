@@ -44,7 +44,7 @@
     "google": {
       "input": "textarea.ITIRGe",
       "read": ".mZJni",
-      "entry": "button[aria-label*=\"Добавите файлы\"]",
+      "entry": "button[aria-label*=\"Добав\"]",
       "menu_item": "[role=\"menuitem\"]",
       "menu_text": "Добавить файлы",
       "file_input": "input[type=file]:not([accept^=\"image\"])",

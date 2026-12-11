@@ -130,6 +130,12 @@ def main():
               f"limit={r7.get('limit')} active после={ext_transport.POLLS_ACTIVE}")
 
         # 7. ветки ext в tabs/launch/tab_open.
+        f = FIX / "mock_att.txt"
+        f.write_text("тест MAIN", encoding="utf-8")
+        files, err = ext_transport._files_payload([str(f)])
+        check("attach_file -> base64-чанк с sha256", err is None and len(files) == 1 and files[0]["sha256"]
+              and len(files[0]["base64"]) > 8, f"sha={files[0]['sha256'][:12]}")
+        check("chip_remove в COMMANDS", "chip_remove" in bridge_core.COMMANDS)
         _, r8 = get("/api/tabs")
         res8 = r8.get("result") or r8
         check("GET /api/tabs (ext)", res8.get("transport") == "ext" and any(t.get("tab_id") == "42" for t in res8.get("tabs", [])),

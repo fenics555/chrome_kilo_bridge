@@ -44,6 +44,7 @@ POST_ROUTES = {"send": "send", "read": "read", "send_file": "send_file", "send_f
                 "tabs/select": "tab_select", "tabs/open": "tab_open",
                 "chrome/launch": "launch",
                 "ext/result": "ext_result",
+                "chip/remove": "chip_remove",
                 "daemon/start": "daemon", "daemon/stop": "daemon"}
 
 
@@ -79,6 +80,8 @@ def build_kwargs(cmd, seg, body):
         kw["task_id"] = str(body.get("task_id") or "")
         kw["status"] = str(body.get("status") or "")
         kw["payload"] = body.get("payload")
+    elif cmd == "chip_remove":
+        kw["name"] = str(body.get("name") or "")
     elif cmd in ("pause", "resume"):
         kw["reason"] = str(body.get("reason") or "")
     elif cmd in ("report", "journal"):

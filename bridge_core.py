@@ -86,7 +86,7 @@ if __name__ == "__main__":
 BRIDGE_SIGNATURE = "[BRIDGE:]"
 QUESTION_RE = re.compile(r"(готов|подтвердите|нужно решение|вопрос|ready to implement\?|\?\s*$)", re.I)
 COMMANDS = ["status", "send", "read", "send_file", "send_files", "pause", "resume", "report", "journal",
-            "config", "daemon", "tabs", "tab_select", "launch", "tab_open", "policy", "ext_result"]
+            "config", "daemon", "tabs", "tab_select", "launch", "tab_open", "policy", "ext_result", "chip_remove"]
 
 
 def utcnow():
@@ -638,11 +638,20 @@ def cmd_ext_result(task_id="", status="", payload=None, **kw):
     return t("ext_result", task_id=task_id, status=status, payload=payload)
 
 
+def cmd_chip_remove(name="", **kw):
+    if load_config().get("transport_mode") != "ext":
+        return {"cmd": "chip_remove", "error": "chip_remove доступен только через ext-транспорт"}
+    t = _TRANSPORTS.get("ext")
+    if t is None:
+        return {"cmd": "chip_remove", "error": "ext transport not registered"}
+    return t("chip_remove", name=name, tab=get_state().get("selected_tab"))
+
+
 HANDLERS = {"status": cmd_status, "report": cmd_report, "pause": cmd_pause, "resume": cmd_resume,
             "journal": cmd_journal, "config": cmd_config, "daemon": cmd_daemon,
             "tabs": cmd_tabs, "tab_select": cmd_tab_select, "launch": cmd_launch,
             "tab_open": cmd_tab_open, "send_file": cmd_send_file, "send_files": cmd_send_files,
-            "policy": cmd_policy, "ext_result": cmd_ext_result}
+            "policy": cmd_policy, "ext_result": cmd_ext_result, "chip_remove": cmd_chip_remove}
 
 
 def run(cmd, **kw):

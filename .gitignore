@@ -9,6 +9,7 @@ recon_kilo_db.out
 tests/_*.txt
 tests/fixtures/
 *.db
+*.pem
 tmp/
 config.json
 state.json
