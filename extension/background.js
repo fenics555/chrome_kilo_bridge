@@ -23,19 +23,29 @@ async function apiPoll(op, tabId, wait) {
   u.searchParams.set("client_id", await loadClient());
   if (tabId) u.searchParams.set("tab_id", String(tabId));
   if (op) u.searchParams.set("op", op);
-  const r = await fetch(u.toString(), { signal: AbortSignal.timeout((WAIT + 6) * 1000) });
+  let r;
+  try {
+    r = await fetch(u.toString(), { signal: AbortSignal.timeout((WAIT + 6) * 1000) });
+  } catch {
+    return null;
+  }
   if (r.status === 204) return null;
-  const j = await r.json();
-  return j.task || null;
+  const j = await r.json().catch(() => null);
+  return j && j.task ? j.task : null;
 }
 
 async function report(taskId, status, payload) {
-  const r = await fetch(PULT + "/api/ext/result", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ task_id: taskId, status: status, payload: payload || null })
-  });
-  return r.json();
+  let r;
+  try {
+    r = await fetch(PULT + "/api/ext/result", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ task_id: taskId, status: status, payload: payload || null })
+    });
+  } catch {
+    return { ok: false, error: "report fetch failed" };
+  }
+  return r.json().catch(() => ({ ok: false, error: "bad json" }));
 }
 
 async function deliver(task) {
