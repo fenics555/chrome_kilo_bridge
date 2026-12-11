@@ -96,6 +96,13 @@ async function execTask(task) {
     if (!input) return { status: "error", payload: { error: "NO_INPUT" } };
     nativeSet(input, String(task.payload.text || ""));
     const button = firstMatch((pl && pl.send_button ? [pl.send_button] : []).concat(p.send_button_selectors));
+    if (!button && pl && pl.composer) {
+      const zone = input.closest(pl.composer);
+      if (zone) {
+        const btns = zone.querySelectorAll("button");
+        if (btns.length) button = btns[btns.length - 1];
+      }
+    }
     if (!button) return { status: "error", payload: { error: "NO_SEND_BUTTON" } };
     const via = (pl && pl.click_via) || "js";
     if (via === "debugger") await clickElement(button, "debugger");
