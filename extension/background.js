@@ -121,8 +121,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         await chrome.tabs.update(sender.tab.id, { active: true });
         if (sender.tab.windowId) await chrome.windows.update(sender.tab.windowId, { focused: true });
         sendResponse({ ok: true });
-      } else if ((msg.op === "click" || msg.op === "drag" || msg.op === "key") && sender.tab) {
+      } else if ((msg.op === "click" || msg.op === "drag" || msg.op === "key" || msg.op === "hover") && sender.tab) {
         sendResponse(await trustedEvent(sender.tab.id, msg.op, msg.params || {}));
+      } else {
+        sendResponse({ ok: false, error: "unknown op: " + msg.op });
       }
     } catch (e) {
       sendResponse({ ok: false, error: String(e && e.message) });
