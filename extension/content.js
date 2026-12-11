@@ -242,7 +242,7 @@ async function execTask(task) {
     if (!leaf && pl.files_len_untrusted) {
       return { status: "error", payload: { error: "ATTACHMENT_UNCONFIRMED", detail: "leaf-чип с именем файла не найден" } };
     }
-    return { status: "ok", payload: { set_ok: !!res && res.ok, leaf: leaf ? selOf(leaf) : null } };
+    return { status: "ok", payload: { set_ok: !!res && res.ok, leaf: leaf ? selOf(leaf) : null, diag } };
   }
 
   if (cmd === "chip_remove") {
