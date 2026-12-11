@@ -87,8 +87,13 @@ def enqueue(cmd, tab_id, payload=None, timeout=DEFAULT_TIMEOUT):
         return {"cmd": cmd, "error": "EXT_TIMEOUT", "timeout": True, "task_id": task["task_id"]}
     bridge_core.soft_log(op, "timeout=false task=" + task["task_id"] + " state=" + TASKS[task["task_id"]]["state"])
     done = TASKS[task["task_id"]]
+    res = done.get("result")
+    if cmd == "read" and isinstance(res, dict) and isinstance(res.get("payload"), dict) and res["payload"].get("text"):
+        raw = res["payload"]["text"]
+        env = bridge_core.advisor_envelope(raw, source="ext:" + tab)
+        res = {"status": res.get("status"), "payload": {**env, "node": res["payload"].get("node")}}
     return {"cmd": cmd, "task_id": task["task_id"], "state": done["state"],
-            "result": done.get("result"), "ext_tab_id": tab}
+            "result": res, "ext_tab_id": tab}
 
 
 def poll(client_id, tab_id, wait=MAX_WAIT, op=None):

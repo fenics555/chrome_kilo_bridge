@@ -144,6 +144,21 @@ def main():
         check("launch через ext -> NOT_APPLICABLE", (r9.get("result") or r9).get("error") == "NOT_APPLICABLE")
         _, r10 = post("/api/tabs/open", {"url": "https://example.com"})
         check("tab_open через ext -> NOT_APPLICABLE", (r10.get("result") or r10).get("error") == "NOT_APPLICABLE")
+        # 8. Замок 1 в ext-read: выход read обёрнут [ADVISOR_DATA ...], raw и sha256 — отдельно.
+        box2 = {}
+        th2 = threading.Thread(target=lambda: box2.update(bridge_core.run("read", tab="42")))
+        th2.start()
+        time.sleep(0.2)
+        st4, r11 = get("/api/ext/poll?wait=1&client_id=mock&tab_id=42")
+        task2 = r11.get("task") or {}
+        _, r12 = post("/api/ext/result", {"task_id": task2.get("task_id"), "status": "ok",
+                                          "payload": {"text": "ответ модели", "node": "div.mZJni"}})
+        th2.join(timeout=5)
+        pay = (box2.get("result") or {}).get("payload") or {}
+        check("ext-read: обёртка ADVISOR_DATA + sha256, raw отдельно",
+              "[ADVISOR_DATA" in pay.get("text", "") and pay.get("raw") == "ответ модели"
+              and pay.get("sha256") == bridge_core.sha("ответ модели") and pay.get("untrusted") is True
+              and pay.get("node") == "div.mZJni", str(pay)[:120])
     finally:
         srv.shutdown()
     emit(f"{GREEN if not FAILED else RED}[ИТОГ]{OFF} {TOTAL - FAILED}/{TOTAL} зелёных, FAILED={FAILED}")
