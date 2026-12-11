@@ -83,13 +83,13 @@ async function trustedEvent(tabId, kind, params) {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     try {
-      if (msg.op === "resume" && sender.tab) {
-        const task = await apiPoll("resume", sender.tab.id, 1);
-        if (task) await deliver(task);
-        sendResponse({ task: task || null });
-      } else if (msg.op === "result") {
+      if (msg.op === "result") {
         sendResponse(await report(msg.task_id, msg.status, msg.payload));
       } else if (msg.op === "main" && sender.tab) {
+        sendResponse(await runMain(sender.tab.id, msg.action, msg.args));
+      } else if (msg.op === "poll" && sender.tab) {
+        sendResponse({ task: await apiPoll(msg.resume ? "resume" : null, sender.tab.id, 1) });
+      } else if ((msg.op === "click" || msg.op === "drag") && sender.tab) {
         sendResponse(await runMain(sender.tab.id, msg.action, msg.args));
       } else if ((msg.op === "click" || msg.op === "drag") && sender.tab) {
         sendResponse(await trustedEvent(sender.tab.id, msg.op, msg.params || {}));

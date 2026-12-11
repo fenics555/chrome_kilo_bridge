@@ -136,6 +136,12 @@ async function execTask(task) {
     return { status: "ok", payload: { set_ok: !!res && res.ok, leaf: leaf ? selOf(leaf) : null } };
   }
 
+  if (cmd === "chip_remove") {
+    const pl = platform();
+    const res = await post("main", { action: "chipRemove", args: { name: task.payload.name, fileInput: pl && pl.file_input } });
+    return { status: res && res.ok ? "ok" : "error", payload: res };
+  }
+
   return { status: "error", payload: { error: "unknown ext cmd: " + cmd } };
 }
 
@@ -147,9 +153,28 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 // F5: после загрузки сообщаем о себе — background вернёт pending-задачу (или stale_after_reload).
+// Контур доставки: content циклически опрашивает background (сообщение будит SW), сам исполняет и репортит.
+async function pollLoop() {
+  for (;;) {
+    try {
+      const r = await chrome.runtime.sendMessage({ op: "poll" });
+      const task = r && r.task;
+      if (task) {
+        const res = await execTask(task);
+        await chrome.runtime.sendMessage({ op: "result", task_id: task.task_id, status: res.status, payload: res.payload });
+      }
+    } catch (e) { /* пульт или background недоступны */ }
+    await new Promise((r) => setTimeout(r, 5000));
+  }
+}
+
 (async () => {
   try {
-    const r = await chrome.runtime.sendMessage({ op: "resume" });
-    if (r && r.task) await execTask(r.task);
-  } catch (e) { /* пульт или background недоступны */ }
+    const r = await chrome.runtime.sendMessage({ op: "poll", resume: true });
+    if (r && r.task) {
+      const res = await execTask(r.task);
+      await chrome.runtime.sendMessage({ op: "result", task_id: r.task.task_id, status: res.status, payload: res.payload });
+    }
+    pollLoop();
+  } catch (e) { /* background недоступен */ }
 })();
