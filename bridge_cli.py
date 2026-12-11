@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import bridge_core
+import bridge_client
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
@@ -62,7 +63,8 @@ def main(argv=None):
         sys.stdout.buffer.write((USAGE + "\n").encode("utf-8"))
         return 1
     cmd, kw, as_json = parse(argv)
-    res = bridge_core.run(cmd, **kw)
+    wait = (int(kw.get("timeout_ms") or 3000) / 1000.0 + 10) if cmd == "exec" else None
+    res = bridge_client.call(cmd, timeout=wait, **kw)
     if TRANSPORT_ERROR:
         res["transport_import_error"] = TRANSPORT_ERROR
     bridge_core.soft_log("cli:" + cmd, json.dumps(res, ensure_ascii=False)[:200])

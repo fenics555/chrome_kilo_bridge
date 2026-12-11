@@ -11,6 +11,7 @@ import os
 import sys
 import time
 
+import bridge_client
 import bridge_core
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -132,57 +133,57 @@ def okwrap(res):
 
 
 def h_status(cmd):
-    return okwrap(bridge_core.run("status"))
+    return okwrap(bridge_client.call("status"))
 
 def h_send(cmd):
-    return okwrap(bridge_core.run("send", text=str(cmd.get("text") or "")))
+    return okwrap(bridge_client.call("send", text=str(cmd.get("text") or "")))
 
 def h_read(cmd):
-    return okwrap(bridge_core.run("read"))
+    return okwrap(bridge_client.call("read"))
 
 def h_pause(cmd):
-    return okwrap(bridge_core.run("pause", reason=str(cmd.get("reason") or "api")))
+    return okwrap(bridge_client.call("pause", reason=str(cmd.get("reason") or "api")))
 
 def h_resume(cmd):
-    return okwrap(bridge_core.run("resume", reason=str(cmd.get("reason") or "api")))
+    return okwrap(bridge_client.call("resume", reason=str(cmd.get("reason") or "api")))
 
 def h_report(cmd):
-    return okwrap(bridge_core.run("report", limit=int(cmd.get("limit") or 20)))
+    return okwrap(bridge_client.call("report", limit=int(cmd.get("limit") or 20)))
 
 def h_journal(cmd):
-    return okwrap(bridge_core.run("journal", limit=int(cmd.get("limit") or 50)))
+    return okwrap(bridge_client.call("journal", limit=int(cmd.get("limit") or 50)))
 
 def h_config(cmd):
-    return okwrap(bridge_core.run("config", changes=cmd.get("changes") or None))
+    return okwrap(bridge_client.call("config", changes=cmd.get("changes") or None))
 
 def h_daemon(cmd):
-    return okwrap(bridge_core.run("daemon", action=str(cmd.get("action") or "status")))
+    return okwrap(bridge_client.call("daemon", action=str(cmd.get("action") or "status")))
 
 def h_tabs(cmd):
-    return okwrap(bridge_core.run("tabs"))
+    return okwrap(bridge_client.call("tabs"))
 
 def h_tab_select(cmd):
-    return okwrap(bridge_core.run("tab_select", tab_id=str(cmd.get("tab_id") or "")))
+    return okwrap(bridge_client.call("tab_select", tab_id=str(cmd.get("tab_id") or "")))
 
 def h_launch(cmd):
-    return okwrap(bridge_core.run("launch", port=cmd.get("port"), profile_mode=cmd.get("profile_mode")))
+    return okwrap(bridge_client.call("launch", port=cmd.get("port"), profile_mode=cmd.get("profile_mode")))
 
 def h_tab_open(cmd):
-    return okwrap(bridge_core.run("tab_open", url=str(cmd.get("url") or "")))
+    return okwrap(bridge_client.call("tab_open", url=str(cmd.get("url") or "")))
 
 def h_send_file(cmd):
-    return okwrap(bridge_core.run("send_file", path=str(cmd.get("path") or ""), text=str(cmd.get("text") or "")))
+    return okwrap(bridge_client.call("send_file", path=str(cmd.get("path") or ""), text=str(cmd.get("text") or "")))
 
 def h_send_files(cmd):
     raw = cmd.get("paths") or cmd.get("path") or []
     paths = [p.strip() for p in raw.split(";") if p.strip()] if isinstance(raw, str) else [str(p) for p in raw if str(p).strip()]
-    return okwrap(bridge_core.run("send_files", paths=paths, text=str(cmd.get("text") or "")))
+    return okwrap(bridge_client.call("send_files", paths=paths, text=str(cmd.get("text") or "")))
 
 def h_chip_remove(cmd):
-    return okwrap(bridge_core.run("chip_remove", name=str(cmd.get("name") or "")))
+    return okwrap(bridge_client.call("chip_remove", name=str(cmd.get("name") or "")))
 
 def h_exec(cmd):
-    return okwrap(bridge_core.run("exec", action=str(cmd.get("action") or ""),
+    return okwrap(bridge_client.call("exec", action=str(cmd.get("action") or ""),
                                   selector=str(cmd.get("selector") or ""),
                                   key=str(cmd.get("key") or ""),
                                   timeout_ms=int(cmd.get("timeout_ms") or 3000),
@@ -190,7 +191,7 @@ def h_exec(cmd):
                                   limit=int(cmd.get("limit") or 20)))
 
 def h_policy(cmd):
-    return okwrap(bridge_core.run("policy", capability=str(cmd.get("capability") or "")))
+    return okwrap(bridge_client.call("policy", capability=str(cmd.get("capability") or "")))
 
 
 def build_api():
