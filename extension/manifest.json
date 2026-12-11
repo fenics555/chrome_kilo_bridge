@@ -18,6 +18,9 @@
     "https://longcat.ai/*"
   ],
   "background": { "service_worker": "background.js" },
+  "web_accessible_resources": [
+    { "resources": ["selectors.json"], "matches": ["https://chat.deepseek.com/*", "https://www.deepseek.com/*", "https://chat.google.com/*", "https://www.google.com/*", "https://chat.qwen.ai/*", "https://www.giga.chat/*", "https://alice.yandex.ru/*", "https://kimi.com/*", "https://longcat.ai/*"] }
+  ],
   "content_scripts": [
     {
       "matches": [
@@ -29,8 +32,7 @@
         "https://www.giga.chat/*",
         "https://alice.yandex.ru/*",
         "https://kimi.com/*",
-        "https://longcat.ai/*",
-        "https://www.google.com/*"
+        "https://longcat.ai/*"
       ],
       "js": ["content.js"],
       "run_at": "document_idle"

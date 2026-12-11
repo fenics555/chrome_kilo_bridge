@@ -161,7 +161,8 @@ async function pollLoop() {
       const r = await chrome.runtime.sendMessage({ op: "poll" });
       const task = r && r.task;
       if (task) {
-        const res = await execTask(task);
+        let res;
+        try { res = await execTask(task); } catch (e) { res = { status: "error", payload: { error: "exec failed: " + String(e && e.message) } }; }
         await chrome.runtime.sendMessage({ op: "result", task_id: task.task_id, status: res.status, payload: res.payload });
       }
     } catch (e) { /* пульт или background недоступны */ }
