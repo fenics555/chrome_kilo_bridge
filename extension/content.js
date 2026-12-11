@@ -184,13 +184,27 @@ async function execTask(task) {
         const svg = entry.querySelector("svg");
         const sr = svg ? svg.getBoundingClientRect() : null;
         const hit = (svg && sr && sr.width > 0 && sr.height > 0) ? svg : entry;
+        const hr = hit.getBoundingClientRect();
+        const cx = Math.round(hr.x + hr.width / 2);
+        const cy = Math.round(hr.y + hr.height / 2);
         diag.hit_rect = box(hit);
+        diag.click_pt = [cx, cy];
         const c1 = await clickElement(hit, "debugger");
         diag.click1 = c1 && c1.ok !== false ? "ok" : c1;
         if (c1 && c1.ok === false) return { status: "error", payload: c1 };
         if (pl.menu_text) {
-          const item = await waitText(pl.menu_item || "[role=menuitem]", pl.menu_text, 2500, 150);
+          let item = await waitText(pl.menu_item || "[role=menuitem]", pl.menu_text, 2500, 150);
           diag.menu = item ? "found" : "none";
+          if (!item) {
+            const pt = document.elementFromPoint(cx, cy);
+            diag.at_point = pt ? pt.tagName.toLowerCase() + " " + (pt.getAttribute("aria-label") || "") : null;
+            diag.expanded = entry.getAttribute("aria-expanded");
+            if (ta) ta.focus();
+            const c3 = await clickElement(hit, "debugger");
+            diag.click3 = c3 && c3.ok !== false ? "ok" : c3;
+            item = await waitText(pl.menu_item || "[role=menuitem]", pl.menu_text, 1500, 150);
+            diag.menu2 = item ? "found" : "none";
+          }
           if (item) {
             const c2 = await clickElement(item, "debugger");
             diag.click2 = c2 && c2.ok !== false ? "ok" : c2;
@@ -217,6 +231,7 @@ async function execTask(task) {
     if (!input) {
       const items = [...document.querySelectorAll(pl.menu_item || "[role=menuitem]")].map((x) => x.textContent.trim().slice(0, 60)).slice(0, 8);
       diag.popups = [...document.querySelectorAll("[role=menu],[role=dialog],[role=listbox]")].map((x) => [x.getAttribute("role"), (x.textContent || "").trim().slice(0, 50)]).slice(0, 5);
+      diag.iframes = [...document.querySelectorAll("iframe")].map((f) => ({ src: String(f.src || "").slice(0, 50), vis: !!f.offsetParent, rect: box(f) })).slice(0, 5);
       return { status: "error", payload: { error: "ATTACHMENT_UNSUPPORTED", detail: "file_input не появился за 3 с", diag, dom: { entry: !!firstMatch([pl.entry]), menuitems: items, file_inputs: document.querySelectorAll("input[type=file]").length } } };
     }
     const res = await post("main", { action: "setFiles", args: { selector: pl.file_input, files: task.payload.files } });
