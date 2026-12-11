@@ -106,6 +106,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse(await runMain(sender.tab.id, msg.action, msg.args));
       } else if (msg.op === "poll" && sender.tab) {
         sendResponse({ task: await apiPoll(msg.resume ? "resume" : null, sender.tab.id, 1) });
+      } else if (msg.op === "activate" && sender.tab) {
+        await chrome.tabs.update(sender.tab.id, { active: true });
+        if (sender.tab.windowId) await chrome.windows.update(sender.tab.windowId, { focused: true });
+        sendResponse({ ok: true });
       } else if ((msg.op === "click" || msg.op === "drag" || msg.op === "key") && sender.tab) {
         sendResponse(await trustedEvent(sender.tab.id, msg.op, msg.params || {}));
       }
