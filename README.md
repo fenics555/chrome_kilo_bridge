@@ -18,12 +18,7 @@
 
 ## Четыре моста (Закон №7)
 
-| Мост | Вход | Как |
-|---|---|---|
-| CLI | `python -X utf8 bridge_cli.py <cmd> [args] [--json]` | `bridge_client.call` |
-| Файловый API | `api\in\*.json` → `api\out\*.json` (`bridge_api_adapter.py`, `tool.json`) | `bridge_client.call` |
-| HTTP/UI | `http://127.0.0.1:11520` (резерв `11521`) | только `bridge_core.run` |
-| UI-пульт | `ui/index.html` + `ui/app.js` (для человека; ИИ не нужен) | ходит на `/api/*` HTTP-моста |
+Перечень механизмов общения с мостом — в законе дома: `D:\AI\repo\IDE\SKILL_ide_chrome_bridge.md` §4 (здесь только ссылка, по `.clinerules` §0 и §0.1 «один факт — один дом»).
 
 Руки не исполняют ext-команды «у себя»: в режиме `transport_mode=ext` CLI и файловый API
 отправляют их живому пульту через `bridge_client.py` (расширение поллит только пульт).
