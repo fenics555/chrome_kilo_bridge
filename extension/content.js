@@ -260,8 +260,11 @@ async function execTask(task) {
       await new Promise((r2) => setTimeout(r2, 300));
     }
     const res = await post("main", { action: "chipRemove", args: { name: name, fileInput: pl && pl.file_input } });
-    await new Promise((r2) => setTimeout(r2, 200));
-    const still = !!findLeaf();
+    let still = true;
+    for (let i = 0; i < 15; i++) {
+      await new Promise((r2) => setTimeout(r2, 100));
+      if (!findLeaf()) { still = false; break; }
+    }
     if (res) { res.hover = !!chip; res.removed = !still; }
     if (res && res.ok && still) return { status: "error", payload: { error: "CHIP_STILL_PRESENT", clicked: res.clicked, name: name, dump: res.dump, hover: !!chip } };
     return { status: res && res.ok ? "ok" : "error", payload: res };
