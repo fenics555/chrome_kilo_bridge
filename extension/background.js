@@ -73,12 +73,19 @@ async function trustedEvent(tabId, kind, params) {
   const target = { tabId: tabId };
   await chrome.debugger.attach(target, "1.3");
   try {
-    if (kind === "mouse") {
+    if (kind === "mouse" || kind === "click") {
       for (const type of ["mousePressed", "mouseReleased"]) {
         await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", {
           type: type, x: params.x, y: params.y, button: "left", clickCount: 1
         });
       }
+    } else if (kind === "key") {
+      await chrome.debugger.sendCommand(target, "Input.dispatchKeyEvent", {
+        type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r"
+      });
+      await chrome.debugger.sendCommand(target, "Input.dispatchKeyEvent", {
+        type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13
+      });
     } else {
       await chrome.debugger.sendCommand(target, "Input.dispatchDragEvent", {
         type: params.type || "drop", x: params.x, y: params.y
@@ -99,9 +106,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse(await runMain(sender.tab.id, msg.action, msg.args));
       } else if (msg.op === "poll" && sender.tab) {
         sendResponse({ task: await apiPoll(msg.resume ? "resume" : null, sender.tab.id, 1) });
-      } else if ((msg.op === "click" || msg.op === "drag") && sender.tab) {
-        sendResponse(await runMain(sender.tab.id, msg.action, msg.args));
-      } else if ((msg.op === "click" || msg.op === "drag") && sender.tab) {
+      } else if ((msg.op === "click" || msg.op === "drag" || msg.op === "key") && sender.tab) {
         sendResponse(await trustedEvent(sender.tab.id, msg.op, msg.params || {}));
       }
     } catch (e) {
