@@ -59,7 +59,7 @@ async function deliver(task) {
 }
 
 async function runMain(tabId, action, args) {
-  await chrome.scripting.executeScript({ target: { tabId: tabId }, files: ["main_inject.js"] });
+  await chrome.scripting.executeScript({ target: { tabId: tabId }, world: "MAIN", files: ["main_inject.js"] });
   const inj = await chrome.scripting.executeScript({
     target: { tabId: tabId },
     world: "MAIN",

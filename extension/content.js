@@ -183,6 +183,7 @@ async function execTask(task) {
     }
     const res = await post("main", { action: "setFiles", args: { selector: pl.file_input, files: task.payload.files } });
     if (res && res.error) return { status: "error", payload: res };
+    if (!res || res.ok !== true) return { status: "error", payload: { error: "SET_FILES_FAILED", detail: "MAIN не подтвердил установку файлов" } };
     const button = firstMatch(p.send_button_selectors);
     const leaf = findLeaf(task.payload.files[0] && task.payload.files[0].name, input, button);
     if (!leaf && pl.files_len_untrusted) {
