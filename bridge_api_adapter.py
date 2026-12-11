@@ -197,7 +197,9 @@ def h_exec(cmd):
                                   key=str(cmd.get("key") or ""),
                                   timeout_ms=int(cmd.get("timeout_ms") or 3000),
                                   intercept_chooser=bool(cmd.get("intercept_chooser")),
-                                  limit=int(cmd.get("limit") or 20)))
+                                  limit=int(cmd.get("limit") or 20),
+                                  duration_ms=int(cmd.get("duration_ms") or 5000),
+                                  max_events=int(cmd.get("max_events") or 50)))
 
 def h_policy(cmd):
     return okwrap(bridge_client.call("policy", capability=str(cmd.get("capability") or "")))

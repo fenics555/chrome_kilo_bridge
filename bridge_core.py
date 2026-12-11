@@ -88,7 +88,7 @@ QUESTION_RE = re.compile(r"(готов|подтвердите|нужно реш�
 COMMANDS = ["status", "send", "read", "send_file", "send_files", "pause", "resume", "report", "journal",
             "config", "daemon", "tabs", "tab_select", "launch", "tab_open", "policy", "ext_result", "chip_remove", "exec",
             "tab_list", "tab_switch", "navigate"]
-EXEC_ACTIONS = ["query", "wait", "click", "hover", "key", "activate"]
+EXEC_ACTIONS = ["query", "wait", "watch", "click", "hover", "key", "activate"]
 
 
 def utcnow():
@@ -706,8 +706,15 @@ def cmd_exec(action="", selector="", key="", timeout_ms=3000, intercept_chooser=
     args = {"action": act, "selector": str(selector or ""), "key": str(key or ""),
             "timeout_ms": max(0, min(30000, int(timeout_ms or 0))),
             "intercept_chooser": bool(intercept_chooser),
-            "limit": max(1, min(100, int(limit or 20)))}
-    wait_s = (args["timeout_ms"] / 1000.0) + 5 if act in ("wait", "click", "hover") else None
+            "limit": max(1, min(100, int(limit or 20))),
+            "duration_ms": max(1000, min(30000, int(kw.get("duration_ms") or 5000))),
+            "max_events": max(1, min(200, int(kw.get("max_events") or 50)))}
+    if act in ("wait", "click", "hover"):
+        wait_s = (args["timeout_ms"] / 1000.0) + 5
+    elif act == "watch":
+        wait_s = (args["duration_ms"] / 1000.0) + 10
+    else:
+        wait_s = None
     return t("exec", args=args, tab=get_state().get("selected_tab"), timeout=wait_s)
 
 

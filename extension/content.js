@@ -296,6 +296,40 @@ async function execTask(task) {
       const el = await waitMatch(sel, tmo, 100);
       return el ? { status: "ok", payload: info(el) } : { status: "error", payload: { error: "WAIT_TIMEOUT", selector: sel[0], timeout_ms: tmo } };
     }
+    if (action === "watch") {
+      const rootSel = String(a.selector || "body");
+      const dur = Math.max(1000, Math.min(30000, Number(a.duration_ms || 5000)));
+      const maxEv = Math.max(1, Math.min(200, Number(a.max_events || 50)));
+      const root = document.querySelector(rootSel) || document.body;
+      const events = [];
+      const seen = new Set();
+      const push = (kind, node) => {
+        if (events.length >= maxEv) return;
+        const el = node && node.nodeType === 1 ? node : node && node.parentElement;
+        if (!el) return;
+        const key = kind + ":" + (el.getAttribute("aria-label") || "") + ":" + (el.textContent || "").trim().slice(0, 80);
+        if (seen.has(key)) return;
+        seen.add(key);
+        const r = el.getBoundingClientRect();
+        events.push({ kind: kind, tag: el.tagName.toLowerCase(), aria: el.getAttribute("aria-label") || "",
+                      text: (el.textContent || "").trim().slice(0, 120),
+                      rect: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)] });
+      };
+      const obs = new MutationObserver((ms) => {
+        for (const m of ms) {
+          if (m.type === "childList") {
+            for (const n of m.addedNodes) push("add", n);
+            for (const n of m.removedNodes) push("remove", n);
+          } else {
+            push("attr", m.target);
+          }
+        }
+      });
+      obs.observe(root, { childList: true, subtree: true, attributes: true });
+      await new Promise((res) => setTimeout(res, dur));
+      obs.disconnect();
+      return { status: "ok", payload: { root: rootSel, duration_ms: dur, count: events.length, events: events } };
+    }
     if (action === "click" || action === "hover") {
       if (!sel.length) return { status: "error", payload: { error: "NO_SELECTOR" } };
       const el = await waitMatch(sel, tmo, 100);

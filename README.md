@@ -48,6 +48,7 @@
 |---|---|---|
 | `query` | снимок DOM: `count/items{tag,rect,aria,text,visible}` | `selector`, `limit` |
 | `wait` | ждёт появления элемента | `selector`, `timeout_ms` |
+| `watch` | N секунд пишет журнал изменений DOM (add/remove/attr) | `selector`, `duration_ms`, `max_events` |
 | `click` | доверенный клик (CDP) по элементу | `selector`, `timeout_ms`, `intercept_chooser` |
 | `hover` | доверенный `mouseMoved` | `selector`, `timeout_ms` |
 | `key` | нажатие клавиши | `key` (Enter/Escape/Tab/Backspace/Delete) |

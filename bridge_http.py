@@ -97,6 +97,8 @@ def build_kwargs(cmd, seg, body):
         kw["timeout_ms"] = int(body.get("timeout_ms") or 3000)
         kw["intercept_chooser"] = bool(body.get("intercept_chooser"))
         kw["limit"] = int(body.get("limit") or 20)
+        kw["duration_ms"] = int(body.get("duration_ms") or 5000)
+        kw["max_events"] = int(body.get("max_events") or 50)
     elif cmd in ("pause", "resume"):
         kw["reason"] = str(body.get("reason") or "")
     elif cmd in ("report", "journal"):

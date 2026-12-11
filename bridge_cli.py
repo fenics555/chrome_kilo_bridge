@@ -20,7 +20,7 @@ else:
 USAGE = ("python -X utf8 bridge_cli.py <status|send|read|send_file|send_files|chip_remove|exec|pause|resume|"
          "report|journal|config|daemon|tabs|tab_list|tab_select|tab_switch|tab_open|navigate|launch|policy> [args] [--json]")
 BOOL_KEYS = {"intercept_chooser"}
-INT_KEYS = {"limit", "timeout_ms"}
+INT_KEYS = {"limit", "timeout_ms", "duration_ms", "max_events"}
 
 
 def parse(argv):
@@ -39,6 +39,13 @@ def parse(argv):
             if key == "text":
                 kw[key] = " ".join(rest[i + 1:])
                 break
+            if key == "text_file":
+                try:
+                    kw["text"] = Path(rest[i + 1]).read_text(encoding="utf-8")
+                except (OSError, IndexError) as exc:
+                    kw["_cli_error"] = "TEXT_FILE_UNREADABLE: " + str(exc)[:120]
+                i += 2
+                continue
             if i + 1 < len(rest):
                 kw[key] = int(rest[i + 1]) if key in INT_KEYS else rest[i + 1]
                 if key == "profile" and cmd == "launch":
@@ -63,8 +70,11 @@ def main(argv=None):
         sys.stdout.buffer.write((USAGE + "\n").encode("utf-8"))
         return 1
     cmd, kw, as_json = parse(argv)
-    wait = (int(kw.get("timeout_ms") or 3000) / 1000.0 + 10) if cmd == "exec" else None
-    res = bridge_client.call(cmd, timeout=wait, **kw)
+    if kw.get("_cli_error"):
+        res = {"cmd": cmd, "error": kw.pop("_cli_error")}
+    else:
+        wait = (int(kw.get("timeout_ms") or 3000) / 1000.0 + 10) if cmd == "exec" else None
+        res = bridge_client.call(cmd, timeout=wait, **kw)
     if TRANSPORT_ERROR:
         res["transport_import_error"] = TRANSPORT_ERROR
     bridge_core.soft_log("cli:" + cmd, json.dumps(res, ensure_ascii=False)[:200])
