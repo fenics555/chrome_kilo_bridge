@@ -164,15 +164,36 @@ async function execTask(task) {
       return { status: d && d.ok ? "ok" : "error", payload: d };
     }
     // Qwen/Google: открыть меню «+» реальным кликом, пока file_input не появляется.
+    const diag = {};
     if (pl.entry) {
-      const entry = firstMatch([pl.entry]);
+      const all = [...document.querySelectorAll(pl.entry)];
+      const entries = all.filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.width < 80; });
+      const ta = firstMatch(pl.input ? [pl.input] : []);
+      const taR = ta ? ta.getBoundingClientRect() : null;
+      const dist = (r) => (taR ? Math.hypot((r.x + r.width / 2) - (taR.x + taR.width / 2), (r.y + r.height / 2) - (taR.y + taR.height / 2)) : 0);
+      const box = (e) => { const r = e.getBoundingClientRect(); return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]; };
+      diag.entries = all.map((e) => ({ aria: (e.getAttribute("aria-label") || "").slice(0, 40), rect: box(e), vis: !!e.offsetParent, dist: Math.round(dist(e.getBoundingClientRect())) }));
+      const ranked = entries.map((e) => e).sort((a, b) => dist(a.getBoundingClientRect()) - dist(b.getBoundingClientRect()));
+      const entry = ranked[0] || null;
+      diag.entry_count = entries.length;
       if (entry) {
-        const c1 = await clickElement(entry, "debugger");
+        const er = entry.getBoundingClientRect();
+        diag.rect = [Math.round(er.x), Math.round(er.y), Math.round(er.width), Math.round(er.height)];
+        diag.focus = document.hasFocus();
+        diag.vis = document.visibilityState;
+        const svg = entry.querySelector("svg");
+        const sr = svg ? svg.getBoundingClientRect() : null;
+        const hit = (svg && sr && sr.width > 0 && sr.height > 0) ? svg : entry;
+        diag.hit_rect = box(hit);
+        const c1 = await clickElement(hit, "debugger");
+        diag.click1 = c1 && c1.ok !== false ? "ok" : c1;
         if (c1 && c1.ok === false) return { status: "error", payload: c1 };
         if (pl.menu_text) {
           const item = await waitText(pl.menu_item || "[role=menuitem]", pl.menu_text, 2500, 150);
+          diag.menu = item ? "found" : "none";
           if (item) {
             const c2 = await clickElement(item, "debugger");
+            diag.click2 = c2 && c2.ok !== false ? "ok" : c2;
             if (c2 && c2.ok === false) return { status: "error", payload: c2 };
           }
         }
@@ -180,8 +201,8 @@ async function execTask(task) {
     }
     const input = await waitMatch([pl.file_input], 3000, 150);
     if (!input) {
-      const items = [...document.querySelectorAll(pl.menu_item || "[role=menuitem]")].map((x) => x.textContent.trim().slice(0, 60));
-      return { status: "error", payload: { error: "ATTACHMENT_UNSUPPORTED", detail: "file_input не появился за 3 с", dom: { entry: !!firstMatch([pl.entry]), menuitems: items, file_inputs: document.querySelectorAll("input[type=file]").length } } };
+      const items = [...document.querySelectorAll(pl.menu_item || "[role=menuitem]")].map((x) => x.textContent.trim().slice(0, 60)).slice(0, 8);
+      return { status: "error", payload: { error: "ATTACHMENT_UNSUPPORTED", detail: "file_input не появился за 3 с", diag, dom: { entry: !!firstMatch([pl.entry]), menuitems: items, file_inputs: document.querySelectorAll("input[type=file]").length } } };
     }
     const res = await post("main", { action: "setFiles", args: { selector: pl.file_input, files: task.payload.files } });
     if (res && res.error) return { status: "error", payload: res };
