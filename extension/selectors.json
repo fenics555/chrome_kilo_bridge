@@ -3,7 +3,7 @@
   "poll_wait": 20,
   "chunk_max_mb": 4,
   "shadow_default": "auto",
-  "entry_radius": 240,
+  "entry_radius": 360,
   "refusal_codes": ["NO_ENTRY", "NO_OPENER", "NO_RECEIVER", "NO_POST_FACTUM", "debugger_conflict", "attach_timeout", "target_gone"],
   "confirmation_default": {
     "primary": "content_present",

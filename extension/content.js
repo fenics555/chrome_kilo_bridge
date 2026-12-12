@@ -42,9 +42,9 @@ function rectOf(el) {
 function deepQuery(selector, root) {
   const out = [];
   const walk = (node) => {
-    if (!node || node.nodeType !== 1) return;
-    if (node.matches && node.matches(selector)) out.push(node);
-    if (node.shadowRoot) walk(node.shadowRoot);
+    if (!node) return;
+    if (node.nodeType === 1 && node.matches && node.matches(selector)) out.push(node);
+    if (node.nodeType === 1 && node.shadowRoot) walk(node.shadowRoot);
     for (const c of node.children || []) walk(c);
   };
   walk(root || document);
@@ -78,7 +78,7 @@ async function entryScope(pl) {
     const onscreen = nodes.filter((n) => n.rect && n.rect[1] >= 0 && n.rect[1] < window.innerHeight && n.rect[0] >= 0 && n.rect[0] < window.innerWidth);
     if (onscreen.length) center = onscreen[0].rect;
   }
-  return { zone: zone, input: input, center: center, radius: (pl && pl.entry_radius) || SEL.entry_radius || 240 };
+  return { zone: zone, input: input, center: center, radius: (pl && pl.entry_radius) || SEL.entry_radius || 360 };
 }
 
 function inScope(sc, rect, el) {
@@ -86,6 +86,9 @@ function inScope(sc, rect, el) {
   if (el && el.closest && el.closest("[role=menu],[role=dialog],[role=listbox]")) return true;
   const cx = rect[0] + rect[2] / 2, cy = rect[1] + rect[3] / 2;
   const zx = sc.center[0] + sc.center[2] / 2, zy = sc.center[1] + sc.center[3] / 2;
+  if (sc.center[2] > 0 && sc.center[3] > 0) {
+    if (cx >= sc.center[0] - 6 && cx <= sc.center[0] + sc.center[2] + 6 && cy >= sc.center[1] - 6 && cy <= sc.center[1] + sc.center[3] + 6) return true;
+  }
   return Math.hypot(cx - zx, cy - zy) <= sc.radius;
 }
 
