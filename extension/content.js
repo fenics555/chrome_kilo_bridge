@@ -145,12 +145,18 @@ async function waitNode(pl, selector, text, timeoutMs, stepMs, sc) {
 }
 
 // bounded-wait: меню/файловый input раскрывается с задержкой (Google AI Mode ~1.2–1.5 с).
-async function waitMatch(selectors, timeoutMs, stepMs) {
+// sc — область композера; при 0 совпадений в светлом DOM — уход в cdpNodes (pierce, закрытый shadow).
+async function waitMatch(selectors, timeoutMs, stepMs, pl, sc) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     for (const s of selectors) {
-      const el = deepQuery(s, document)[0];
-      if (el) return el;
+      const els = deepQuery(s, (sc && sc.zone) || document);
+      if (els.length) return els.find((el) => inScope(sc, rectOf(el), el)) || els[0];
+      if (pl) {
+        const nodes = await cdpNodes(pl, s, "");
+        const onscreen = nodes.filter((n) => n.rect && n.rect[1] >= 0 && n.rect[0] >= 0 && n.rect[1] < window.innerHeight && n.rect[0] < window.innerWidth && inScope(sc, n.rect));
+        if (onscreen.length) return { from: "cdp", node_id: onscreen[0].backend_node_id, rect: onscreen[0].rect };
+      }
     }
     if (Date.now() >= deadline) return null;
     await new Promise((r) => setTimeout(r, stepMs));
@@ -317,8 +323,9 @@ async function execTask(task) {
     }
     // Qwen/Google: открыть меню «+» реальным кликом, пока file_input не появляется.
     const diag = {};
+    let sc = null;
     if (pl.entry) {
-      const sc = await entryScope(pl);
+      sc = await entryScope(pl);
       const scoped = deepQuery(pl.entry, sc.zone || document);
       const entries = scoped.map((e) => ({ node: e, rect: rectOf(e) })).filter((e) => e.rect[2] > 0 && e.rect[2] < 80 && visible(e.node) && inScope(sc, rectOf(e), e));
       const dist = (r) => (sc.center ? Math.hypot((r[0] + r[2] / 2) - (sc.center[0] + sc.center[2] / 2), (r[1] + r[3] / 2) - (sc.center[1] + sc.center[3] / 2)) : 0);
@@ -383,18 +390,28 @@ async function execTask(task) {
         }
       }
     }
-    const input = await waitMatch([pl.file_input], 3000, 150);
+    const input = await waitMatch([pl.file_input], 3000, 150, pl, sc);
     if (!input) {
       const items = [...document.querySelectorAll(pl.menu_item || "[role=menuitem]")].map((x) => x.textContent.trim().slice(0, 60)).slice(0, 8);
       diag.popups = [...document.querySelectorAll("[role=menu],[role=dialog],[role=listbox]")].map((x) => [x.getAttribute("role"), (x.textContent || "").trim().slice(0, 50)]).slice(0, 5);
       diag.iframes = [...document.querySelectorAll("iframe")].map((f) => ({ src: String(f.src || "").slice(0, 50), vis: !!f.offsetParent, rect: rectOf(f) })).slice(0, 5);
       return { status: "error", payload: { error: "ATTACHMENT_UNSUPPORTED", detail: "file_input не появился за 3 с", diag, dom: { entry: !!firstMatch([pl.entry]), menuitems: items, file_inputs: document.querySelectorAll("input[type=file]").length } } };
     }
-    const res = await post("main", { action: "setFiles", args: { selector: pl.file_input, files: task.payload.files } });
+    const viaCdp = !!input.from;
+    let res;
+    if (viaCdp) {
+      const paths = (task.payload.files || []).map((f) => f && f.path).filter(Boolean);
+      if (!paths.length) return { status: "error", payload: { error: "ATTACHMENT_UNSUPPORTED", detail: "pierce-ветка: в payload нет path", diag } };
+      res = await post("setfiles", { selector: pl.file_input, paths: paths });
+      diag.set_via = "cdp";
+    } else {
+      res = await post("main", { action: "setFiles", args: { selector: pl.file_input, files: task.payload.files } });
+      diag.set_via = "main";
+    }
     if (res && res.error) return { status: "error", payload: res };
     if (!res || res.ok !== true) return { status: "error", payload: { error: "SET_FILES_FAILED", detail: "MAIN не подтвердил установку файлов" } };
     const button = firstMatch(p.send_button_selectors);
-    const leaf = findLeaf(task.payload.files[0] && task.payload.files[0].name, input, button);
+    const leaf = findLeaf(task.payload.files[0] && task.payload.files[0].name, viaCdp ? (sc && sc.zone) : input, button);
     if (!leaf && pl.files_len_untrusted) {
       return { status: "error", payload: { error: "ATTACHMENT_UNCONFIRMED", detail: "leaf-чип с именем файла не найден" } };
     }

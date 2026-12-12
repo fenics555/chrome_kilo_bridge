@@ -98,7 +98,7 @@ async function pierceSnapshot(target, selectors, text) {
   const doc = await chrome.debugger.sendCommand(target, "DOM.getDocument", { depth: -1, pierce: true });
   const nodes = [];
   for (const sel of (selectors || [])) {
-    const q = await chrome.debugger.sendCommand(target, "DOM.querySelector", { nodeId: doc.root.nodeId, selector: sel });
+    const q = await chrome.debugger.sendCommand(target, "DOM.querySelector", { nodeId: doc.root.nodeId, selector: sel, pierce: true });
     if (!q || !q.nodeId) continue;
     const box = await chrome.debugger.sendCommand(target, "DOM.getBoxModel", { nodeId: q.nodeId }).catch(() => null);
     const html = await chrome.debugger.sendCommand(target, "DOM.getOuterHTML", { nodeId: q.nodeId }).catch(() => "");
@@ -108,6 +108,26 @@ async function pierceSnapshot(target, selectors, text) {
     nodes.push({ backend_node_id: q.nodeId, rect: rect, text: String(html || "").slice(0, 200) });
   }
   return { ok: true, nodes: nodes };
+}
+
+// attach_file по закрытому shadow: document.querySelector не видит input — только CDP-путь.
+async function setFilesCdp(target, selectors, paths) {
+  const snap = await pierceSnapshot(target, selectors, "");
+  const node = snap && snap.nodes && snap.nodes[0];
+  if (!node) return { ok: false, error: "NO_FILE_INPUT" };
+  const desc = await chrome.debugger.sendCommand(target, "DOM.describeNode", { nodeId: node.backend_node_id }).catch(() => null);
+  const backend = desc && desc.node && desc.node.backendNodeId;
+  if (!backend) return { ok: false, error: "NO_BACKEND_NODE_ID", node_id: node.backend_node_id };
+  await chrome.debugger.sendCommand(target, "DOM.setFileInputFiles", { backendNodeId: backend, files: paths });
+  const obj = await chrome.debugger.sendCommand(target, "DOM.resolveNode", { nodeId: node.backend_node_id }).catch(() => null);
+  if (obj && obj.objectId) {
+    await chrome.debugger.sendCommand(target, "Runtime.enable").catch(() => null);
+    await chrome.debugger.sendCommand(target, "Runtime.callFunctionOn", {
+      objectId: obj.objectId,
+      functionDeclaration: "function() { this.dispatchEvent(new Event('change', { bubbles: true })); }"
+    }).catch(() => null);
+  }
+  return { ok: true, count: paths.length, backend_node_id: backend };
 }
 
 async function apiPoll(op, tabId, wait) {
@@ -258,6 +278,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse(await trustedEvent(sender.tab.id, msg.op, msg.params || {}, msg.task_id));
       } else if (msg.op === "pierce" && sender.tab) {
         sendResponse(await withLease(sender.tab.id, msg.task_id, (target) => pierceSnapshot(target, msg.selectors, msg.text)));
+      } else if (msg.op === "setfiles" && sender.tab) {
+        sendResponse(await withLease(sender.tab.id, msg.task_id, (target) => setFilesCdp(target, [msg.selector], msg.paths || [])));
       } else {
         sendResponse({ ok: false, error: "unknown op: " + msg.op });
       }

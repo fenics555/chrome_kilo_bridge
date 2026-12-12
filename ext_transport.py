@@ -21,7 +21,9 @@ import bridge_core
 MAX_WAIT = 20
 DEFAULT_TIMEOUT = 10.0
 EXT_DEADLINE = 9.0
+ATTACH_DEADLINE = 20.0
 LEASE_TTL = 11.0
+ATTACH_LEASE_TTL = 22.0
 
 TASKS = {}
 PENDING = {}
@@ -45,6 +47,7 @@ def _files_payload(paths, chunk_max=4 * 1024 * 1024):
             return None, {"error": "ATTACHMENT_CHUNK_TOO_LARGE", "file": str(p), "limit_mb": 4}
         out.append({"name": pathlib.Path(p).name, "mime": "text/plain",
                     "sha256": hashlib.sha256(blob).hexdigest(),
+                    "path": str(pathlib.Path(p).resolve()),
                     "base64": __import__("base64").b64encode(blob).decode("ascii")})
     return out, None
 
@@ -76,7 +79,7 @@ def enqueue(cmd, tab_id, payload=None, timeout=DEFAULT_TIMEOUT):
             else:
                 return {"cmd": cmd, "error": "DUPLICATE_SEND", "detail": f"pending task {prev} on tab {tab}"}
         task = {"task_id": str(uuid.uuid4()), "state": "pending", "tab_id": tab,
-                "lease_deadline": time.monotonic() + LEASE_TTL,
+                "lease_deadline": time.monotonic() + (ATTACH_LEASE_TTL if cmd == "attach_file" else LEASE_TTL),
                 "payload": {"cmd": cmd, **(payload or {})}}
         TASKS[task["task_id"]] = task
         PENDING[tab] = task["task_id"]
@@ -86,7 +89,9 @@ def enqueue(cmd, tab_id, payload=None, timeout=DEFAULT_TIMEOUT):
                                 "task_id": task["task_id"], "cmd": cmd,
                                 "detail": json.dumps(task["payload"], ensure_ascii=False)[:200]})
     op = "ext_attach" if cmd == "attach_file" else "ext_result"
-    if not ev.wait(min(float(timeout or DEFAULT_TIMEOUT), EXT_DEADLINE)):
+    lim = ATTACH_DEADLINE if cmd == "attach_file" else EXT_DEADLINE
+    wait_s = min(float(timeout), lim) if timeout else lim
+    if not ev.wait(wait_s):
         bridge_core.soft_log(op, f"task_failed:ext_timeout task={task['task_id']}")
         task["result"] = {"status": "error", "payload": {"error": "EXT_TIMEOUT", "detail": "lease deadline"}}
         return {"cmd": cmd, "error": "EXT_TIMEOUT", "timeout": True, "task_id": task["task_id"]}
@@ -184,7 +189,8 @@ def ext_transport(cmd, **kw):
         files, err = _files_payload(kw.get("paths") or [kw.get("path")])
         if err:
             return {"cmd": cmd, "error": err["error"], "detail": err.get("detail", "")}
-        return enqueue(cmd, kw.get("tab"), {"files": files, "text": kw.get("text")}, kw.get("timeout"))
+        return enqueue(cmd, kw.get("tab"), {"files": files, "text": kw.get("text"),
+                                            "paths": [f["path"] for f in files]}, kw.get("timeout"))
     if cmd == "chip_remove":
         return enqueue(cmd, kw.get("tab"), {"name": kw.get("name")}, kw.get("timeout"))
     payload = {k: v for k, v in kw.items() if k not in ("tab", "timeout", "config", "capability")}
