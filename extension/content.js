@@ -56,39 +56,75 @@ async function cdpNodes(pl, selector, text) {
   return (r && r.nodes) || [];
 }
 
+async function entryScope(pl) {
+  let zone = (pl && pl.composer) ? (deepQuery(pl.composer, document)[0] || null) : null;
+  const input = (pl && pl.input) ? (deepQuery(pl.input, document)[0] || null) : null;
+  if (!zone && input) {
+    const lift = (pl && pl.composer_lift) || (SEL.leaf_rules && SEL.leaf_rules.max_lift) || 6;
+    let node = input;
+    for (let i = 0; i < lift; i++) {
+      const parent = node.parentElement;
+      if (!parent || parent === document.body || parent === document.documentElement) break;
+      node = parent;
+      zone = node;
+    }
+  }
+  let center = null;
+  if (zone) {
+    try { zone.scrollIntoView({ block: "center" }); } catch (e) {}
+    center = rectOf(zone);
+  } else if (shadowMode(pl) === "closed" && input) {
+    const nodes = await cdpNodes(pl, pl.input, "");
+    const onscreen = nodes.filter((n) => n.rect && n.rect[1] >= 0 && n.rect[1] < window.innerHeight && n.rect[0] >= 0 && n.rect[0] < window.innerWidth);
+    if (onscreen.length) center = onscreen[0].rect;
+  }
+  return { zone: zone, input: input, center: center, radius: (pl && pl.entry_radius) || SEL.entry_radius || 240 };
+}
+
+function inScope(sc, rect, el) {
+  if (!sc || !sc.center || !rect || rect[2] <= 0) return true;
+  if (el && el.closest && el.closest("[role=menu],[role=dialog],[role=listbox]")) return true;
+  const cx = rect[0] + rect[2] / 2, cy = rect[1] + rect[3] / 2;
+  const zx = sc.center[0] + sc.center[2] / 2, zy = sc.center[1] + sc.center[3] / 2;
+  return Math.hypot(cx - zx, cy - zy) <= sc.radius;
+}
+
 function visible(el) {
   if (!el || !el.offsetParent) return false;
   const r = rectOf(el);
   return r[1] >= 0 && r[0] >= 0 && r[0] < window.innerWidth && r[1] < window.innerHeight;
 }
 
-async function findNode(pl, selector, text) {
-  const all = deepQuery(selector, document);
-  const vis = all.filter(visible);
+async function findNode(pl, selector, text, sc) {
+  const light = deepQuery(selector, (sc && sc.zone) || document);
+  const vis = light.filter((el) => visible(el) && inScope(sc, rectOf(el), el));
   if (vis.length) return { from: "light", node: vis[0], rect: rectOf(vis[0]) };
-  if (shadowMode(pl) === "closed") {
+  if (shadowMode(pl) === "closed" || !light.length) {
     const nodes = await cdpNodes(pl, selector, text || "");
-    const onscreen = nodes.filter((n) => n.rect && n.rect[1] >= 0 && n.rect[1] < window.innerHeight && n.rect[0] >= 0 && n.rect[0] < window.innerWidth);
+    const onscreen = nodes.filter((n) => n.rect && n.rect[1] >= 0 && n.rect[1] < window.innerHeight && n.rect[0] >= 0 && n.rect[0] < window.innerWidth && inScope(sc, n.rect));
     if (onscreen.length) return { from: "cdp", node: null, node_id: onscreen[0].backend_node_id, rect: onscreen[0].rect };
-    return null;
+    if (!sc || !sc.zone) return null;
   }
-  if (all.length) return { from: "light", node: all[all.length - 1], rect: rectOf(all[all.length - 1]) };
+  const relaxed = (sc && sc.zone) ? deepQuery(selector, document).filter((el) => visible(el)) : [];
+  if (relaxed.length) return { from: "light", node: relaxed[0], rect: rectOf(relaxed[0]) };
+  if (light.length) return { from: "light", node: light[light.length - 1], rect: rectOf(light[light.length - 1]) };
   return null;
 }
 
-async function waitNode(pl, selector, text, timeoutMs, stepMs) {
+async function waitNode(pl, selector, text, timeoutMs, stepMs, sc) {
   const norm = (s) => String(s || "").trim().toLowerCase();
   const words = norm(text).split(/\s+/).filter((w) => w.length > 3).map((w) => w.slice(0, 4));
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    for (const el of deepQuery(selector, document)) {
-      if (!visible(el)) continue;
+    const light = deepQuery(selector, (sc && sc.zone) || document);
+    for (const el of light) {
+      if (!visible(el) || !inScope(sc, rectOf(el), el)) continue;
       const t = norm(el.textContent);
       if (!words.length || norm(text) === t || words.every((w) => t.includes(w))) return { from: "light", node: el, rect: rectOf(el) };
     }
-    if (shadowMode(pl) === "closed") {
+    if (shadowMode(pl) === "closed" || !light.length) {
       const nodes = await cdpNodes(pl, selector, text);
-      const onscreen = nodes.filter((n) => n.rect && n.rect[1] >= 0 && n.rect[0] >= 0 && n.rect[1] < window.innerHeight && n.rect[0] < window.innerWidth);
+      const onscreen = nodes.filter((n) => n.rect && n.rect[1] >= 0 && n.rect[0] >= 0 && n.rect[1] < window.innerHeight && n.rect[0] < window.innerWidth && inScope(sc, n.rect));
       if (onscreen.length) return { from: "cdp", node: null, node_id: onscreen[0].backend_node_id, rect: onscreen[0].rect };
     }
     if (Date.now() >= deadline) return null;
@@ -270,17 +306,20 @@ async function execTask(task) {
     // Qwen/Google: открыть меню «+» реальным кликом, пока file_input не появляется.
     const diag = {};
     if (pl.entry) {
-      const all = deepQuery(pl.entry, document);
-      const entries = all.map((e) => ({ node: e, rect: rectOf(e) })).filter((e) => e.rect[2] > 0 && e.rect[2] < 80 && visible(e.node));
-      const ta = firstMatch(pl.input ? [pl.input] : []);
-      const taR = ta ? ta.getBoundingClientRect() : null;
-      const dist = (r) => (taR ? Math.hypot((r[0] + r[2] / 2) - (taR.x + taR.width / 2), (r[1] + r[3] / 2) - (taR.y + taR.height / 2)) : 0);
-      diag.entries = all.map((e) => ({ aria: (e.getAttribute("aria-label") || "").slice(0, 40), rect: rectOf(e), vis: !!e.offsetParent, dist: Math.round(dist(rectOf(e))) }));
+      const sc = await entryScope(pl);
+      const scoped = deepQuery(pl.entry, sc.zone || document);
+      const entries = scoped.map((e) => ({ node: e, rect: rectOf(e) })).filter((e) => e.rect[2] > 0 && e.rect[2] < 80 && visible(e.node) && inScope(sc, rectOf(e), e));
+      const dist = (r) => (sc.center ? Math.hypot((r[0] + r[2] / 2) - (sc.center[0] + sc.center[2] / 2), (r[1] + r[3] / 2) - (sc.center[1] + sc.center[3] / 2)) : 0);
+      diag.entry_scope = sc.zone ? "composer" : "global";
+      diag.composer_sel = sc.zone ? selOf(sc.zone) : null;
+      diag.entry_radius = sc.radius;
+      diag.entries = deepQuery(pl.entry, document).map((e) => ({ aria: (e.getAttribute("aria-label") || "").slice(0, 40), rect: rectOf(e), vis: !!e.offsetParent, dist: Math.round(dist(rectOf(e))), scoped: inScope(sc, rectOf(e), e) }));
       const ranked = entries.sort((a, b) => dist(a.rect) - dist(b.rect));
       let hit = ranked[0] || null;
       diag.entry_count = entries.length;
-      if (!hit) hit = await findNode(pl, pl.entry, pl.menu_text);
-      if (!hit) return { status: "error", payload: { error: "NO_ENTRY", detail: "entry не видима в вьюпорте (off-screen копия)", diag } };
+      diag.entry_outside = diag.entries.filter((e) => e.vis && !e.scoped).length;
+      if (!hit) hit = await findNode(pl, pl.entry, pl.menu_text, sc);
+      if (!hit) return { status: "error", payload: { error: "NO_ENTRY", detail: "entry не видима в области композера (off-screen копия)", diag } };
       if (hit) {
         const pt = hit.rect;
         diag.from = hit.from;
@@ -295,16 +334,16 @@ async function execTask(task) {
         diag.click1 = c1 && c1.ok !== false ? "ok" : c1;
         if (c1 && c1.ok === false) return { status: "error", payload: c1 };
         if (pl.menu_text) {
-          let item = await waitNode(pl, pl.menu_item || "[role=menuitem]", pl.menu_text, 2500, 150);
+          let item = await waitNode(pl, pl.menu_item || "[role=menuitem]", pl.menu_text, 2500, 150, sc);
           diag.menu = item ? "found" : "none";
           if (!item) {
             const at = document.elementFromPoint(cx, cy);
             diag.at_point = at ? at.tagName.toLowerCase() + " " + (at.getAttribute("aria-label") || "") : null;
             if (hit.node) diag.expanded = hit.node.getAttribute("aria-expanded");
-            if (ta) ta.focus();
+            if (sc.input) sc.input.focus();
             const c3 = await clickElement(hit.node, "debugger", null, pt);
             diag.click3 = c3 && c3.ok !== false ? "ok" : c3;
-            item = await waitNode(pl, pl.menu_item || "[role=menuitem]", pl.menu_text, 1500, 150);
+            item = await waitNode(pl, pl.menu_item || "[role=menuitem]", pl.menu_text, 1500, 150, sc);
             diag.menu2 = item ? "found" : "none";
           }
           if (item) {
