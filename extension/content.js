@@ -34,7 +34,16 @@ function shadowMode(pl) {
   return (pl && pl.shadow) || SEL.shadow_default || "auto";
 }
 
+let rectBad = null;
+
 function rectOf(el) {
+  if (Array.isArray(el)) return el;
+  if (el && typeof el.getBoundingClientRect !== "function") {
+    if (el.rect && Array.isArray(el.rect)) return el.rect;
+    rectBad = "nodeType=" + (el && el.nodeType) + " tag=" + String((el && el.tagName) || "");
+    return [0, 0, 0, 0];
+  }
+  if (!el) { rectBad = "null"; return [0, 0, 0, 0]; }
   const r = el.getBoundingClientRect();
   return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)];
 }
@@ -316,6 +325,9 @@ async function execTask(task) {
       diag.entry_scope = sc.zone ? "composer" : "global";
       diag.composer_sel = sc.zone ? selOf(sc.zone) : null;
       diag.entry_radius = sc.radius;
+      diag.zone_type = sc.zone ? sc.zone.nodeType : null;
+      diag.input_type = sc.input ? sc.input.nodeType : null;
+      diag.rect_bad = rectBad;
       diag.entries = deepQuery(pl.entry, document).map((e) => ({ aria: (e.getAttribute("aria-label") || "").slice(0, 40), rect: rectOf(e), vis: !!e.offsetParent, dist: Math.round(dist(rectOf(e))), scoped: inScope(sc, rectOf(e), e) }));
       const ranked = entries.sort((a, b) => dist(a.rect) - dist(b.rect));
       let hit = ranked[0] || null;
