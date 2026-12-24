@@ -31,7 +31,7 @@
 
 - Пульт: **`launch_pult.bat`** (кэш Python — в `.cache\pycache`, очищается при старте) или `python -X utf8 bridge_http.py [port]`.
 - MV3-транспорт: расширение «Kilo Bridge MV3» (`extension/`) — long-poll на пульт 11520, trusted-click через `chrome.debugger`, файлы — `DataTransfer` в MAIN world. Без порта 9222 и без junction; CDP (`cdp_chrome.py`) — только fallback.
-- Junction `chrome_profile_main` снята 11.12.2026; `launch_main.bat` вынесен в урну `D:\AI\log\urn\trash_2026-12-11_bridge_cleanup\`.
+- Junction `chrome_profile_main` снята 11.12.2026; `launch_main.bat` вынесен в урну `D:\AI\tmp\log\urn\trash_2026-12-11_bridge_cleanup\`.
 - `chrome_profile` (режим `bridge`) вынесен в урну как неиспользуемый.
 
 ## Панель управления для ИИ (exec)
@@ -104,7 +104,7 @@ Kimi — чат за логином. Без прокси заблокирова�
 
 ## Консилиум
 
-Протокол §2.2–§2.5: пакеты файлов, объявление `X–Y из M`, чтение ответа после каждой пачки, аргументированная реакция, 5 циклов, кросс-обмен отчётами (3 раунда). Ответы сразу в урну, итог — в `D:\AI\log\reports`.
+Протокол §2.2–§2.5: пакеты файлов, объявление `X–Y из M`, чтение ответа после каждой пачки, аргументированная реакция, 5 циклов, кросс-обмен отчётами (3 раунда). Ответы сразу в урну, итог — в `D:\AI\tmp\log\reports`.
 
 ## Runtime и чистка
 
