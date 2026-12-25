@@ -62,8 +62,8 @@ class FileApi:
         try:
             with open(self.journal, "a", encoding="utf-8") as fh:
                 fh.write("[%s] %s\n" % (time.strftime("%H:%M:%S"), line))
-        except OSError:
-            pass
+        except OSError as exc:
+            bridge_core.soft_log("error", "journal write fail: %s" % str(exc)[:150])
 
     def _answer(self, fname, obj):
         tmp = os.path.join(self.out_dir, fname + ".tmp")
@@ -103,7 +103,8 @@ class FileApi:
                 continue
             path = os.path.join(self.in_dir, fname)
             try:
-                cmd = json.load(open(path, encoding="utf-8"))
+                with open(path, encoding="utf-8") as fh:
+                    cmd = json.load(fh)
             except (OSError, ValueError) as exc:
                 self._answer(fname[:-5], {"ok": False, "error": "bad json: %s" % str(exc)[:150]})
                 try:

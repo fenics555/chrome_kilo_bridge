@@ -50,8 +50,8 @@ def target_session(conn, config=None):
             cached = json.loads(p.read_text(encoding="utf-8")).get("session_id")
             if cached and conn.execute("SELECT id FROM session WHERE id=?", (cached,)).fetchone():
                 return cached
-        except Exception:
-            pass
+        except Exception as exc:
+            bridge_core.soft_log("error", "target_session cache read fail: %s" % str(exc)[:150])
     return None
 
 
