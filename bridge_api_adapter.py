@@ -44,7 +44,6 @@ class FileApi:
 
     def schema(self):
         out = {"ok": True, "program": bridge_core.TOOL_ID, "commands":
-               [{"cmd": "schema", "read": True}] +
                [{"cmd": k, "read": r} for k, (h, r) in self.commands.items()]}
         if TRANSPORT_ERROR:
             out["transport_error"] = TRANSPORT_ERROR
@@ -86,6 +85,17 @@ class FileApi:
             except OSError:
                 pass
 
+    def _purge_stale_in(self, max_age=600):
+        for f in os.listdir(self.in_dir):
+            if not f.endswith((".json", ".tmp", ".busy", ".bad")):
+                continue
+            path = os.path.join(self.in_dir, f)
+            try:
+                if time.time() - os.path.getmtime(path) > max_age:
+                    os.remove(path)
+            except OSError:
+                pass
+
     def poll_once(self):
         processed = 0
         for fname in sorted(os.listdir(self.in_dir)):
@@ -104,25 +114,28 @@ class FileApi:
                 continue
             name = fname[:-5]
             obj = cmd if isinstance(cmd, dict) else {}
-            if name == "schema":
-                answer = self.schema()
+            cmd_name = obj.get("cmd") or name
+            entry = self.commands.get(cmd_name)
+            if entry is None:
+                answer = {"ok": False, "error": "unknown command: %s" % cmd_name,
+                          "commands": sorted(self.commands)}
+            elif cmd_name in ("schema", "ping") or entry[1] or obj.get("apply") is True:
+                try:
+                    answer = entry[0](obj)
+                except Exception as exc:  # noqa: BLE001
+                    answer = {"ok": False, "error": "handler: %s" % str(exc)[:150]}
             else:
-                entry = self.commands.get(name)
-                if entry is None:
-                    answer = {"ok": False, "error": "unknown command: %s" % name,
-                              "commands": sorted(self.commands)}
-                else:
-                    try:
-                        answer = entry[0](obj)
-                    except Exception as exc:  # noqa: BLE001
-                        answer = {"ok": False, "error": "handler: %s" % str(exc)[:150]}
-            self.log("%s -> %s" % (name, json.dumps(answer, ensure_ascii=False)[:200]))
+                answer = {"id": obj.get("id"), "ok": False,
+                          "error": {"code": 1001, "message": "needs apply:true",
+                                    "data": cmd_name}}
+            self.log("%s -> %s" % (cmd_name, json.dumps(answer, ensure_ascii=False)[:200]))
             self._answer(name, answer)
             try:
                 os.remove(path)
             except OSError:
                 pass
             processed += 1
+        self._purge_stale_in()
         self._rotate_out()
         return processed
 
@@ -204,6 +217,9 @@ def h_exec(cmd):
 def h_policy(cmd):
     return okwrap(bridge_client.call("policy", capability=str(cmd.get("capability") or "")))
 
+def h_ping(cmd):
+    return {"ok": True, "cmd": "ping", "program": bridge_core.TOOL_ID}
+
 
 def build_api():
     api = FileApi()
@@ -230,6 +246,8 @@ def build_api():
     api.register("chip_remove", h_chip_remove, read=False)
     api.register("exec", h_exec, read=False)
     api.register("policy", h_policy, read=True)
+    api.register("ping", h_ping, read=True)
+    api.register("schema", lambda cmd: api.schema(), read=True)
     return api
 
 
