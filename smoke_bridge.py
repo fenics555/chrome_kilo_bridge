@@ -134,12 +134,12 @@ def step_api():
     api_declared = set((tool.get("api") or {}).get("commands") or [])
     check("API schema() покрывает tool.json.api.commands", api_declared <= set(schema_cmds),
           f"schema={sorted(schema_cmds)}")
-    Path(api.in_dir, "pause.json").write_text(json.dumps({"reason": "smoke-api"}, ensure_ascii=False), encoding="utf-8")
+    Path(api.in_dir, "pause.json").write_text(json.dumps({"reason": "smoke-api", "apply": True}, ensure_ascii=False), encoding="utf-8")
     n = api.poll_once()
     out = jload(Path(api.out_dir, "pause.json").read_text(encoding="utf-8"))
     check("API round-trip pause -> handler", n == 1 and out.get("ok") and out.get("state", {}).get("paused") is True,
           str(out)[:80])
-    Path(api.in_dir, "resume.json").write_text(json.dumps({"reason": "smoke-api"}, ensure_ascii=False), encoding="utf-8")
+    Path(api.in_dir, "resume.json").write_text(json.dumps({"reason": "smoke-api", "apply": True}, ensure_ascii=False), encoding="utf-8")
     n = api.poll_once()
     out = jload(Path(api.out_dir, "resume.json").read_text(encoding="utf-8"))
     check("API round-trip resume -> handler", out.get("ok") and out.get("state", {}).get("paused") is False,
