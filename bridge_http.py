@@ -31,6 +31,10 @@ try:
     import ext_transport
 except Exception:  # noqa: BLE001
     ext_transport = None
+try:
+    import bridge_api_adapter
+except Exception:  # noqa: BLE001
+    bridge_api_adapter = None
 
 UI_PATH = bridge_core.ROOT / "ui" / "index.html"
 UI_JS_PATH = bridge_core.ROOT / "ui" / "app.js"
@@ -49,7 +53,8 @@ POST_ROUTES = {"send": "send", "read": "read", "send_file": "send_file", "send_f
                 "chip/remove": "chip_remove",
                  "exec": "exec",
                   "daemon/start": "daemon", "daemon/stop": "daemon",
-                  "send_attach_wait": "send_attach_wait"}
+                   "send_attach_wait": "send_attach_wait",
+                   "schema": "schema", "ping": "ping"}
 
 
 def build_kwargs(cmd, seg, body):
@@ -118,6 +123,23 @@ def build_kwargs(cmd, seg, body):
 
 def api_tabs():
     return safe_run("tabs")
+
+
+SERVICE_HANDLES = {"schema", "ping"}
+
+
+def service_run(cmd, body):
+    if bridge_api_adapter is None:
+        return {"error": "api adapter not registered", "cmd": cmd}
+    entry = bridge_api_adapter.API.commands.get(cmd)
+    if entry is None:
+        return {"error": f"unknown command: {cmd}", "cmd": cmd}
+    try:
+        res = entry[0](body if isinstance(body, dict) else {})
+    except Exception as exc:  # noqa: BLE001
+        bridge_core.soft_log("error", f"{cmd}: {exc}")
+        return {"error": f"internal: {exc}", "cmd": cmd}
+    return res if isinstance(res, dict) else {"result": res}
 
 
 def safe_run(cmd, **kw):
@@ -224,7 +246,7 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path.rstrip("/")
         seg = path[len("/api/"):] if path.startswith("/api/") else ""
         cmd = POST_ROUTES.get(seg)
-        if cmd not in bridge_core.COMMANDS:
+        if cmd not in bridge_core.COMMANDS and cmd not in SERVICE_HANDLES:
             self._json({"ok": False, "error": f"unknown endpoint: {path}",
                         "commands": sorted(bridge_core.COMMANDS)}, 404)
             return
@@ -243,6 +265,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if cmd == "send_files" and not (body.get("paths") or body.get("path")):
             self._json({"ok": False, "error": 'нужен JSON body {"paths":[...]}'}, 400)
+            return
+        if cmd in SERVICE_HANDLES:
+            self._res(service_run(cmd, body))
             return
         kw = build_kwargs(cmd, seg, body)
         self._res(safe_run(cmd, **kw))
