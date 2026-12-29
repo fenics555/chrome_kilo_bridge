@@ -57,8 +57,21 @@ def _seen(tab, client_id):
     if not t:
         return None
     rec = SEEN.setdefault(t, {"client_id": str(client_id or ""), "first_poll": bridge_core.utcnow()})
+    rec["ts"] = time.time()
     rec["last_poll"] = bridge_core.utcnow()
     return t
+
+
+
+def prune_seen(max_age=180):
+    """Удаляет вкладки, которые давно не опрашивались (иначе реестр растёт часами и deliver неоднозначен)."""
+    now = time.time()
+    for t in list(SEEN.keys()):
+        if PENDING.get(t):
+            continue
+        if now - float(SEEN[t].get("ts", 0)) > max_age:
+            SEEN.pop(t, None)
+            TAB_EVENTS.pop(t, None)
 
 
 def enqueue(cmd, tab_id, payload=None, timeout=DEFAULT_TIMEOUT):
@@ -110,6 +123,7 @@ def enqueue(cmd, tab_id, payload=None, timeout=DEFAULT_TIMEOUT):
 def poll(client_id, tab_id, wait=MAX_WAIT, op=None):
     """Расширение->пульт: long-poll. None -> 204. Идемпотентность: та же pending-задача."""
     global POLLS_ACTIVE
+    prune_seen()
     tab = _seen(tab_id, client_id)
     if tab is None:
         return {"error": "нужен tab_id"}
@@ -179,6 +193,7 @@ def submit_result(task_id, status, payload=None):
 def ext_transport(cmd, **kw):
     if cmd == "tabs":
         sel = bridge_core.get_state().get("selected_tab")
+        prune_seen()
         tabs = [{"tab_id": t, "client_id": r["client_id"], "last_poll": r["last_poll"]} for t, r in SEEN.items()]
         return {"cmd": "tabs", "tabs": tabs, "selected_tab": sel, "transport": "ext"}
     if cmd == "no_tab_error":

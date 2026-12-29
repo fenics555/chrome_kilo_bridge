@@ -47,8 +47,9 @@ POST_ROUTES = {"send": "send", "read": "read", "send_file": "send_file", "send_f
                 "chrome/launch": "launch",
                 "ext/result": "ext_result",
                 "chip/remove": "chip_remove",
-                "exec": "exec",
-                "daemon/start": "daemon", "daemon/stop": "daemon"}
+                 "exec": "exec",
+                 "daemon/start": "daemon", "daemon/stop": "daemon",
+                 "audit_bridge": "audit_bridge"}
 
 
 def build_kwargs(cmd, seg, body):

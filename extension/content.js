@@ -193,6 +193,7 @@ function nativeSet(el, text) {
     setter.call(el, text);
   } else {
     el.focus();
+    try { document.execCommand("selectAll", false, null); document.execCommand("delete", false, null); } catch (e) { }
     document.execCommand("insertText", false, text);
   }
   el.dispatchEvent(new Event("input", { bubbles: true }));

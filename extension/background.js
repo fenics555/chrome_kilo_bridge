@@ -167,7 +167,15 @@ async function deliver(task) {
     const res = await chrome.tabs.sendMessage(tabId, { type: "task", task: task });
     return await report(task.task_id, (res && res.status) || "ok", res && res.payload);
   } catch (e) {
-    return await report(task.task_id, "error", { error: "content unreachable: " + String(e && e.message) });
+    // content.js не внедрён (страница открыта до расширения) — внедряем и повторяем
+    try {
+      await chrome.scripting.executeScript({ target: { tabId: tabId }, files: ["content.js"] });
+      await new Promise((r) => setTimeout(r, 400));
+      const res2 = await chrome.tabs.sendMessage(tabId, { type: "task", task: task });
+      return await report(task.task_id, (res2 && res2.status) || "ok", res2 && res2.payload);
+    } catch (e2) {
+      return await report(task.task_id, "error", { error: "content unreachable: " + String(e2 && e2.message) });
+    }
   }
 }
 
@@ -290,15 +298,39 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return true;
 });
 
+async function pickTab() {
+  try {
+    const tabs = await chrome.tabs.query({ url: [
+      "https://chat.deepseek.com/*", "https://chat.qwen.ai/*", "https://www.google.com/*",
+      "https://chat.google.com/*", "https://www.giga.chat/*", "https://alice.yandex.ru/*",
+      "https://kimi.com/*", "https://longcat.ai/*"
+    ] });
+    return tabs.length ? tabs[0].id : null;
+  } catch (e) { return null; }
+}
+
 async function mainLoop() {
-  await loadClient();
-  const task = await apiPoll(null, null, WAIT);
-  if (task) await deliver(task);
+  try {
+    await loadClient();
+    const pollTab = await pickTab();
+    console.log("[kb] v1.0.1 poll tab=" + String(pollTab) + " at " + Date.now());
+    const task = await apiPoll(null, pollTab, WAIT);
+    console.log("[kb] poll done", !!task);
+    if (task) await deliver(task);
+  } catch (e) {
+    const msg = String((e && e.message) || e);
+    console.error("[kb] poll error", msg);
+    try { await chrome.storage.local.set({ kb_last_error: msg, kb_last_error_at: Date.now() }); } catch (x) {}
+  } finally {
+    setTimeout(() => mainLoop(), 5000);
+  }
 }
 
 // Пульс SW: alarm 0.5 мин + Port на время активной задачи (offscreen SW не держит).
-chrome.alarms.create("kb-pulse", { periodInMinutes: 0.5 });
+try { chrome.alarms.create("kb-pulse", { periodInMinutes: 0.5 }); } catch (e) { console.error("[kb] alarms", e); }
 chrome.alarms.onAlarm.addListener(() => { mainLoop(); });
+chrome.runtime.onStartup.addListener(() => { mainLoop(); });
+chrome.runtime.onInstalled.addListener(() => { mainLoop(); });
 chrome.runtime.onConnect.addListener((port) => {
   port.onDisconnect.addListener(() => { mainLoop(); });
 });
