@@ -15,6 +15,10 @@ OWNER_TOKEN_PATH = ROOT / "owner_token.txt"
 OWNER_TOKEN_ENV = "BRIDGE_OWNER_TOKEN"
 HOME_LOG_DIR = r"D:\AI\tools\agent"
 
+ATTACH_TEXT_SPLIT_BYTES = 50 * 1024
+ATTACH_MAX_FILE_BYTES = 50 * 1024 * 1024
+ATTACH_MAX_FILES = 20
+
 DEFAULT_CONFIG = {
     "cdp_port": 9222,
     "profile_mode": "main",
@@ -32,6 +36,9 @@ DEFAULT_CONFIG = {
     "daemon_interval": 20,
     "start_url": "https://www.google.com/search?udm=50&aep=11",
     "attach_md_workaround": False,
+    "attach_max_file_bytes": ATTACH_MAX_FILE_BYTES,
+    "attach_max_files": ATTACH_MAX_FILES,
+    "attach_text_split_bytes": ATTACH_TEXT_SPLIT_BYTES,
     "dom_selectors": [
         ".uMrZF",
         '[class*="MessageItem-styled__AssistantContent"]',
@@ -603,10 +610,47 @@ def cmd_daemon(action="status", **kw):
 
 
 ATTACH_TEXT = "Прикрепил файл, изучи, дай ответ"
-ATTACH_MAX_FILE_BYTES = 50 * 1024
+
+TEXT_EXTS = {".txt", ".md", ".py", ".json", ".csv", ".log", ".xml", ".ini",
+             ".yaml", ".yml", ".js", ".ts", ".html", ".css", ".c", ".cpp",
+             ".h", ".hpp", ".java", ".cs", ".ps1", ".bat", ".sh", ".sql",
+             ".toml", ".cfg", ".conf", ".tsv"}
+BINARY_EXTS = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp",
+               ".zip", ".gz", ".7z", ".rar", ".drw", ".prt", ".asm", ".stp",
+               ".step", ".igs", ".iges", ".xlsx", ".xls", ".docx", ".doc",
+               ".pptx", ".frm", ".mp4", ".mov", ".bin"}
 
 
-def _split_text_file(path, limit=ATTACH_MAX_FILE_BYTES):
+def _is_text_payload(path, blob):
+    """Текст/код? По расширению — да; по бинарному списку — нет; иначе пробуем UTF-8."""
+    ext = Path(path).suffix.lower()
+    if ext in TEXT_EXTS:
+        return True
+    if ext in BINARY_EXTS:
+        return False
+    try:
+        blob.decode("utf-8")
+        return True
+    except UnicodeDecodeError:
+        return False
+
+
+def _attach_limits(cfg=None):
+    """Единый источник лимитов вложений из конфига (с откатом на константы)."""
+    cfg = cfg or load_config()
+
+    def _int(key, default):
+        try:
+            return int(cfg.get(key) or default)
+        except (TypeError, ValueError):
+            return default
+
+    return (_int("attach_max_files", ATTACH_MAX_FILES),
+            _int("attach_max_file_bytes", ATTACH_MAX_FILE_BYTES),
+            _int("attach_text_split_bytes", ATTACH_TEXT_SPLIT_BYTES))
+
+
+def _split_text_file(path, limit=ATTACH_TEXT_SPLIT_BYTES):
     """Авто-сплит крупного текстового/кодового файла по безопасной границе (строка) на части ≤limit.
     Бинарный файл сплиту не поддаётся -> None (отказ по размеру)."""
     raw = Path(path).read_bytes()
@@ -645,30 +689,34 @@ def _split_text_file(path, limit=ATTACH_MAX_FILE_BYTES):
     return out
 
 
-def _attach_validate(paths):
+def _attach_validate(paths, cfg=None):
     files = [str(Path(p)) for p in paths if str(p or "").strip()]
     if not files:
         return None, [], {"error": "ATTACHMENT_FILE_NOT_FOUND", "detail": "пути файлов не заданы"}
     missing = [p for p in files if not Path(p).is_file()]
     if missing:
         return None, [], {"error": "ATTACHMENT_FILE_NOT_FOUND", "missing": missing}
-    if len(files) > 5:
-        return None, [], {"error": "ATTACHMENT_TOO_MANY_FILES", "limit": 5, "count": len(files)}
+    max_files, max_bytes, split_bytes = _attach_limits(cfg)
+    if len(files) > max_files:
+        return None, [], {"error": "ATTACHMENT_TOO_MANY_FILES", "limit": max_files, "count": len(files)}
     out, split = [], []
     for f in files:
         blob = Path(f).read_bytes()
-        if len(blob) > ATTACH_MAX_FILE_BYTES:
-            parts = _split_text_file(f)
+        if len(blob) > max_bytes:
+            return None, [], {"error": "ATTACH_FILE_TOO_LARGE", "file": f,
+                              "limit": max_bytes, "bytes": len(blob),
+                              "detail": "файл больше лимита attach_max_file_bytes"}
+        if len(blob) > split_bytes and _is_text_payload(f, blob):
+            parts = _split_text_file(f, limit=split_bytes)
             if not parts:
-                return None, [], {"error": "ATTACH_FILE_TOO_LARGE", "file": f,
-                                  "limit": ATTACH_MAX_FILE_BYTES, "bytes": len(blob),
-                                  "detail": "текстовый/кодовый файл >50 КБ не декодируется как UTF-8 (бинарный) — отказ"}
-            split.append({"path": f, "parts": parts, "bytes": len(blob)})
-            out.extend(parts)
+                out.append(f)
+            else:
+                split.append({"path": f, "parts": parts, "bytes": len(blob)})
+                out.extend(parts)
         else:
             out.append(f)
-    if len(out) > 5:
-        return None, [], {"error": "ATTACH_TOO_MANY_FILES_AFTER_SPLIT", "limit": 5, "count": len(out)}
+    if len(out) > max_files:
+        return None, [], {"error": "ATTACH_TOO_MANY_FILES_AFTER_SPLIT", "limit": max_files, "count": len(out)}
     return out, split, None
 
 
@@ -756,6 +804,19 @@ def cmd_send_attach_wait(paths=None, text="", timeout=None, **kw):
         return res
     if res.get("simulated"):
         return {"cmd": "send_attach_wait", "ok": True, "simulated": True, "attach": res}
+    # attach-only транспорт (ext): attach_file кладёт чипы, но текст НЕ отправляет.
+    # CDP attach-путь сам отправляет (res["sent"]/via="CDP/attach") — его не дублируем.
+    cd_already_sent = bool(res.get("sent")) or res.get("via") == "CDP/attach"
+    attach_only = not cd_already_sent and (
+        res.get("state") == "done"
+        or str((res.get("result") or {}).get("status") or "").lower() == "ok")
+    if attach_only:
+        send_res = run("send", text=text or ATTACH_TEXT, **kw)
+        if not isinstance(send_res, dict) or send_res.get("error"):
+            return {"cmd": "send_attach_wait",
+                    "error": (send_res or {}).get("error") or "SEND_AFTER_ATTACH_FAILED",
+                    "detail": "чипы приложены, но текст/↑ не отправлены", "attach": res, "send": send_res}
+        res = {"attach": res, "send": send_res, "via": "ext-attach+send"}
     answer = run("read", timeout=float(timeout or 60), **kw)
     if not isinstance(answer, dict) or answer.get("error"):
         return {"cmd": "send_attach_wait",

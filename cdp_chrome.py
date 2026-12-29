@@ -320,27 +320,68 @@ def _js_send_state():
             "return {send_button:!!btn,send_disabled:!!(btn&&btn.disabled)};})()")
 
 
-def _js_attach_gate(name):
-    """Честный гейт вложений: chip = leaf-элемент с именем (не подстрока родителя), спиннер исчез, Send разблокирован."""
-    return ("(function(name){var fi=document.querySelector('input[type=\"file\"]');"
-            "var leaf=false;var all=document.querySelectorAll('div,section,article,p,span,li,button');"
+def _js_attach_gate(names):
+    """Честный гейт вложений: ВСЕ N чипов (leaf с именем), у каждого нет локального
+    спиннера, Send разблокирован. Готовность одного чипа — не успех."""
+    return ("(function(names){var fi=document.querySelector('input[type=\"file\"]');"
+            "var all=document.querySelectorAll('div,section,article,p,span,li,button');"
+            "var ready=0,total=names.length,chips={};"
+            "for(var n=0;n<names.length;n++){var name=names[n];var chip=null;"
             "for(var i=0;i<all.length;i++){var e=all[i];"
             "if(fi&&(e===fi||fi.contains(e))){continue;}"
             "var t=(e.textContent||'').trim();"
             "if(t.indexOf(name)<0){continue;}"
             "if(e.querySelector('*')){continue;}"
-            "leaf=true;break;}"
-            "var spin=document.querySelector('[class*=\"spin\"],[class*=\"loading\"],[aria-busy=\"true\"]');"
+            "chip=e;break;}"
+            "if(!chip){chips[name]={chip:false,spinner:false};continue;}"
+            "var spin=false,p=chip;"
+            "for(var d=0;d<4&&p;d++){"
+            "if(p.querySelector&&p.querySelector('[class*=\"spin\"],[class*=\"loading\"],"
+            "[class*=\"progress\"],[aria-busy=\"true\"]')){spin=true;break;}p=p.parentElement;}"
+            "chips[name]={chip:true,spinner:spin};"
+            "if(!spin){ready++;}}"
             "var btn=document.querySelector('button[aria-label*=\"Send\"],button[aria-label*=\"Отправить\"],"
             "button[aria-label*=\"Отправ\"],button[aria-label*=\"send\"],button[type=\"submit\"]');"
-            "var n=fi&&fi.files?fi.files.length:0;"
-            "return {file_input:!!fi,files:n,chip_leaf:leaf,spinner:!!spin,"
-            "send_button:!!btn,send_disabled:!!(btn&&btn.disabled)};})(%s)") % json.dumps(name, ensure_ascii=False)
+            "return {file_input:!!fi,files:fi&&fi.files?fi.files.length:0,"
+            "total:total,ready:ready,chips:chips,"
+            "send_button:!!btn,send_disabled:!!(btn&&btn.disabled)};})(%s)") % json.dumps(names, ensure_ascii=False)
 
 
 def _attach_gate_ok(g):
-    return bool(g.get("chip_leaf")) and not g.get("spinner") and bool(g.get("send_button")) \
-        and not g.get("send_disabled")
+    total = int(g.get("total") or 0)
+    return total > 0 and int(g.get("ready") or 0) == total \
+        and bool(g.get("send_button")) and not g.get("send_disabled")
+
+
+def _js_chips_state(names):
+    """Сколько чипов ещё висит в composer-панели (scope — контейнер ввода, не лента сообщений)."""
+    return ("(function(names){var fi=document.querySelector('input[type=\"file\"]');"
+            "var el=document.querySelector('textarea,[contenteditable=\"true\"]');"
+            "var box=el;for(var d=0;d<6&&box&&box.parentElement;d++){box=box.parentElement;}"
+            "var scope=box||document;"
+            "var all=scope.querySelectorAll('div,section,article,p,span,li,button');"
+            "var left=0,found={};"
+            "for(var n=0;n<names.length;n++){var name=names[n];var hit=false;"
+            "for(var i=0;i<all.length;i++){var e=all[i];"
+            "if(fi&&(e===fi||fi.contains(e))){continue;}"
+            "var t=(e.textContent||'').trim();"
+            "if(t.indexOf(name)<0){continue;}"
+            "if(e.querySelector('*')){continue;}"
+            "hit=true;break;}"
+            "found[name]=hit;if(hit){left++;}}"
+            "return {chips_remaining:left,total:names.length,found:found,"
+            "file_input_files:fi&&fi.files?fi.files.length:0};})(%s)") % json.dumps(names, ensure_ascii=False)
+
+
+def _wait_chips_cleared(evaluate, names, timeout=6.0):
+    deadline = time.time() + max(1.0, float(timeout))
+    last = {}
+    while time.time() < deadline:
+        last = evaluate(_js_chips_state(names)) or {}
+        if int(last.get("chips_remaining") or 0) == 0:
+            return last
+        time.sleep(0.15)
+    return last
 
 
 def _strict_delivery(evaluate, selector, text, timeout=6.0, max_retries=2, retry_fn=None):
@@ -597,9 +638,10 @@ ATTACHMENT_BUTTON_SELECTORS = [
 
 def _js_input_file_size():
     return ("(function(){var fi=document.querySelector('input[type=\"file\"]');"
-            "if(!fi||!fi.files||!fi.files.length)return {files:0};"
-            "var f=fi.files[0];"
-            "return {files:fi.files.length,name:f.name,size:f.size,type:f.type};})()")
+            "if(!fi||!fi.files)return {files:0,items:[]};"
+            "var a=[];for(var i=0;i<fi.files.length;i++){var f=fi.files[i];"
+            "a.push({name:f.name,size:f.size,type:f.type});}"
+            "return {files:fi.files.length,items:a};})()")
 
 
 def _js_attach_probe(button_sels):
@@ -628,6 +670,7 @@ def _js_attach_state(name):
 
 def send_attach(paths, text="", tab=None, port=None, config=None, timeout=20.0):
     cfg = config or bridge_core.load_config()
+    max_files, max_bytes, _split_bytes = bridge_core._attach_limits(cfg)
     st = bridge_core.get_state()
     if st.get("paused"):
         return {"error": "PAUSED", "reason": st.get("pause_reason")}
@@ -635,15 +678,17 @@ def send_attach(paths, text="", tab=None, port=None, config=None, timeout=20.0):
     missing = [p for p in files if not os.path.isfile(p)]
     if not files or missing:
         return {"error": "ATTACHMENT_FILE_NOT_FOUND", "missing": missing or files}
-    if len(files) > 5:
-        return {"error": "ATTACHMENT_TOO_MANY_FILES", "limit": 5, "count": len(files)}
+    if len(files) > max_files:
+        return {"error": "ATTACHMENT_TOO_MANY_FILES", "limit": max_files, "count": len(files)}
     manifest = []
     for f in files:
         with open(f, "rb") as fh:
             blob = fh.read()
         manifest.append({"path": f, "bytes": len(blob), "sha256": hashlib.sha256(blob).hexdigest()})
-    if sum(m["bytes"] for m in manifest) > 10 * 1024 * 1024:
-        return {"error": "ATTACHMENT_TOO_LARGE", "limit_bytes": 10 * 1024 * 1024, "manifest": manifest}
+    oversized = [m["path"] for m in manifest if m["bytes"] > max_bytes]
+    if oversized:
+        return {"error": "ATTACHMENT_TOO_LARGE", "limit_bytes": max_bytes,
+                "oversized": oversized, "manifest": manifest}
     signed = bridge_core.strip_advisor_envelope(str(text or "Прикрепил файл, изучи, дай ответ"))
     if "[ADVISOR_DATA" in signed:
         return {"error": "SEND_REFUSED", "detail": "в send не уходит обёртка ADVISOR_DATA"}
@@ -691,16 +736,16 @@ def send_attach(paths, text="", tab=None, port=None, config=None, timeout=20.0):
         node_id = cdp.set_file_input('input[type="file"]', files)
         file_at_input = cdp.evaluate(_js_input_file_size()) or {}
         names = [os.path.basename(f) for f in files]
-        state = cdp.evaluate(_js_attach_gate(names[0])) or {}
+        state = cdp.evaluate(_js_attach_gate(names)) or {}
         deadline = time.time() + timeout
         while time.time() < deadline and not _attach_gate_ok(state):
             time.sleep(0.3)
-            state = cdp.evaluate(_js_attach_gate(names[0])) or {}
+            state = cdp.evaluate(_js_attach_gate(names)) or {}
         if not _attach_gate_ok(state):
             bridge_core.soft_log("attach", f"ATTACH_GATE_TIMEOUT tab={tab['id']} gate={state}")
             return {"error": "ATTACH_GATE_TIMEOUT", "code": ATTACH_GATE_CODE,
-                    "detail": "chip-leaf не готов / спиннер не исчез / Send заблокирован; "
-                              "set_ok с leaf:null и files.length сами по себе — не успех",
+                    "detail": "не все N чипов готовы / спиннер остался / Send заблокирован; "
+                              "files.length сами по себе — не успех",
                     "attachment": state, "file_at_input": file_at_input, "tab": tab}
         val = cdp.evaluate(_js_send(selectors, signed))
         clicked = {"gate": state}
@@ -721,7 +766,18 @@ def send_attach(paths, text="", tab=None, port=None, config=None, timeout=20.0):
                     cdp.real_enter()
             val = _strict_delivery(cdp.evaluate, sel, signed, min(timeout, 5.0), retry_fn=retry)
             if val.get("ok"):
-                val["via_verify"] = "strict_post_factum"
+                chips = _wait_chips_cleared(cdp.evaluate, names, min(timeout, 6.0))
+                if int(chips.get("chips_remaining") or 0) > 0:
+                    cdp.evaluate(_js_click_send())
+                    cdp.real_enter()
+                    chips = _wait_chips_cleared(cdp.evaluate, names, min(timeout, 6.0))
+                if int(chips.get("chips_remaining") or 0) > 0:
+                    val = {"error": "ATTACH_CHIPS_STUCK", "code": SEND_VERIFY_CODE,
+                           "detail": "после клика ↑ в поле ввода остались висящие чипы — файлы не ушли",
+                           "chips": chips}
+                else:
+                    val["chips_cleared"] = chips
+                    val["via_verify"] = "strict_post_factum+chips_cleared"
     except (RuntimeError, ConnectionError, TimeoutError, OSError) as e:
         return {"error": f"CDP attach: {e}"}
     finally:
