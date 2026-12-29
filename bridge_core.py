@@ -791,6 +791,30 @@ def cmd_send_files(paths=None, text="", **kw):
     return _send_with_adaptation(files, text, split=split, **kw)
 
 
+def _transcript_text(obj):
+    """Текст ответа из прямого dict (CDP) или ext-обёртки {result:{payload:{text}}}."""
+    if not isinstance(obj, dict):
+        return ""
+    if obj.get("text"):
+        return str(obj["text"])
+    res = obj.get("result")
+    pay = res.get("payload") if isinstance(res, dict) else None
+    if isinstance(pay, dict) and pay.get("text"):
+        return str(pay["text"])
+    return ""
+
+
+def _ext_nested_error(obj):
+    """Вложенная ошибка ext-задачи: {result:{status:'error', payload:{error}}}."""
+    if not isinstance(obj, dict):
+        return None
+    res = obj.get("result")
+    if isinstance(res, dict) and str(res.get("status") or "").lower() == "error":
+        pay = res.get("payload") or {}
+        return (pay.get("error") if isinstance(pay, dict) else None) or "EXT_TASK_ERROR"
+    return None
+
+
 def cmd_send_attach_wait(paths=None, text="", timeout=None, **kw):
     """Одной кнопкой: attach(файлы) -> гейт чипов -> send(текст) -> пост-чек доставки ->
     ожидание конца стриминга -> верификация нового ответа."""
@@ -811,19 +835,23 @@ def cmd_send_attach_wait(paths=None, text="", timeout=None, **kw):
         res.get("state") == "done"
         or str((res.get("result") or {}).get("status") or "").lower() == "ok")
     if attach_only:
-        send_res = run("send", text=text or ATTACH_TEXT, **kw)
-        if not isinstance(send_res, dict) or send_res.get("error"):
+        attached = res.get("attachments_sent") or files
+        chip_names = [Path(p).name for p in attached]
+        send_res = run("send", text=text or ATTACH_TEXT, chip_names=chip_names, timeout=30, **kw)
+        serr = _ext_nested_error(send_res)
+        if not isinstance(send_res, dict) or send_res.get("error") or serr:
             return {"cmd": "send_attach_wait",
-                    "error": (send_res or {}).get("error") or "SEND_AFTER_ATTACH_FAILED",
-                    "detail": "чипы приложены, но текст/↑ не отправлены", "attach": res, "send": send_res}
+                    "error": (send_res or {}).get("error") or serr or "SEND_AFTER_ATTACH_FAILED",
+                    "detail": "чипы приложены, но текст/↑ не отправлены/не подтверждены",
+                    "attach": res, "send": send_res}
         res = {"attach": res, "send": send_res, "via": "ext-attach+send"}
     answer = run("read", timeout=float(timeout or 60), **kw)
     if not isinstance(answer, dict) or answer.get("error"):
         return {"cmd": "send_attach_wait",
                 "error": (answer or {}).get("error") or "NO ANSWER",
                 "detail": "стриминг не дождался / ответа нет", "attach": res, "answer": answer}
-    ans_text = str(answer.get("text") or "")
-    sent_sha = res.get("sha256") or sha(str(res.get("sent") or text or ATTACH_TEXT))
+    ans_text = _transcript_text(answer)
+    sent_sha = res.get("sha256") or sha(str(text or ATTACH_TEXT))
     verified = bool(ans_text) and sha(ans_text) != sent_sha and not is_echo(ans_text)
     if not verified:
         return {"cmd": "send_attach_wait", "error": "ANSWER_NOT_VERIFIED",

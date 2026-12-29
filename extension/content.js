@@ -232,6 +232,72 @@ function findLeaf(fileName, input, button) {
   return null;
 }
 
+// Composer-зона вокруг поля ввода (для поиска чипов и индикаторов загрузки).
+function composerZone(input, button) {
+  let zone = input;
+  for (let i = 0; i < (SEL.leaf_rules.max_lift || 6) && zone && zone.parentElement; i++) {
+    zone = zone.parentElement;
+    if (["footer", "header", "nav", "aside"].includes(zone.tagName.toLowerCase())) break;
+    if (button && zone.contains(button)) break;
+  }
+  return zone;
+}
+
+function chipSpinner(zone) {
+  if (!zone) return false;
+  return !!zone.querySelector('[class*="spin"],[class*="loading"],[class*="progress"],[class*="upload"],[aria-busy="true"]');
+}
+
+function resolveSendButton(input, pl, p) {
+  let button = firstMatch((pl && pl.send_button ? [pl.send_button] : []).concat(p.send_button_selectors));
+  if (!button && pl && pl.composer) {
+    const zone = input.closest(pl.composer);
+    if (zone) {
+      const btns = zone.querySelectorAll("button");
+      if (btns.length) button = btns[btns.length - 1];
+    }
+  }
+  return button;
+}
+
+// Ждать готовности ВСЕХ N чипов (leaf с именем, без локального спиннера).
+async function waitChipsReady(names, input, button, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  let st = { ready: 0, total: names.length, missing: names.slice(), spinner: false };
+  while (Date.now() < deadline) {
+    st = { ready: 0, total: names.length, missing: [], spinner: false };
+    const zone = composerZone(input, button);
+    const spin = chipSpinner(zone);
+    for (const n of names) {
+      if (findLeaf(n, input, button)) { st.ready++; if (spin) st.spinner = true; } else st.missing.push(n);
+    }
+    if (st.ready === st.total) return { ...st, allReady: true };
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return { ...st, allReady: st.ready === st.total };
+}
+
+async function waitChipsGone(names, input, button, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  let remaining = names.length;
+  while (Date.now() < deadline) {
+    remaining = 0;
+    for (const n of names) { if (findLeaf(n, input, button)) remaining++; }
+    if (remaining === 0) return { chips_remaining: 0, total: names.length };
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return { chips_remaining: remaining, total: names.length };
+}
+
+async function waitNoSpinner(input, button, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!chipSpinner(composerZone(input, button))) return true;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return false;
+}
+
 async function clickElement(el, via, extra, coords) {
   if (via === "debugger") {
     const r = coords || rectOf(el);
@@ -265,10 +331,17 @@ async function execTask(task) {
 
   if (cmd === "send") {
     const text = String(task.payload.text || "");
+    const chipNames = (task.payload.chip_names || []).filter(Boolean);
     const conf = (pl && pl.confirmation) || SEL.confirmation_default || {};
     const confSel = (conf.selectors || []).concat(pl && pl.read ? [pl.read] : []);
     const input = firstMatch(pl && pl.input ? [pl.input] : p.input_selectors);
     if (!input) return { status: "error", payload: { error: "NO_INPUT" } };
+    if (chipNames.length) {
+      const ready = await waitChipsReady(chipNames, input, resolveSendButton(input, pl, p), 15000);
+      if (!ready.allReady) return { status: "error", payload: { error: "CHIPS_NOT_READY", ready: ready.ready, total: ready.total, missing: ready.missing, spinner: ready.spinner } };
+    } else {
+      await waitNoSpinner(input, resolveSendButton(input, pl, p), 8000);
+    }
     nativeSet(input, text);
     input.focus();
     const probe = () => {
@@ -294,20 +367,27 @@ async function execTask(task) {
       const detail = cl ? "поле очистилось, сообщение в чате не подтверждено" : "поле не очистилось, сообщение в чате не подтверждено";
       return { status: "error", payload: { error: "NO_POST_FACTUM", detail: detail, via: via, editor_cleared: cl, text_len: text.length } };
     };
-    const k = await post("key", {});
-    if (k && k.ok) return await confirm("key", null);
-    let button = firstMatch((pl && pl.send_button ? [pl.send_button] : []).concat(p.send_button_selectors));
-    if (!button && pl && pl.composer) {
-      const zone = input.closest(pl.composer);
-      if (zone) {
-        const btns = zone.querySelectorAll("button");
-        if (btns.length) button = btns[btns.length - 1];
+    const clickSend = async () => {
+      const k = await post("key", {});
+      if (k && k.ok) { const r = await confirm("key", null); if (r.status === "ok") return r; }
+      const button = resolveSendButton(input, pl, p);
+      if (!button) return { status: "error", payload: { error: "NO_POST_FACTUM", detail: "Enter не подтверждён, кнопки нет", text_len: text.length } };
+      if ((pl && pl.click_via) === "debugger") await clickElement(button, "debugger");
+      else button.click();
+      return await confirm("click", selOf(button));
+    };
+    let out = await clickSend();
+    if (out.status === "ok" && chipNames.length) {
+      let left = await waitChipsGone(chipNames, input, resolveSendButton(input, pl, p), 4000);
+      if (left.chips_remaining > 0) {
+        const btn = resolveSendButton(input, pl, p);
+        if (btn) { if ((pl && pl.click_via) === "debugger") await clickElement(btn, "debugger"); else btn.click(); }
+        left = await waitChipsGone(chipNames, input, resolveSendButton(input, pl, p), 4000);
       }
+      if (left.chips_remaining > 0) return { status: "error", payload: { error: "ATTACH_CHIPS_STUCK", chips_remaining: left.chips_remaining, total: left.total } };
+      out.payload.chips_cleared = left;
     }
-    if (!button) return { status: "error", payload: { error: "NO_POST_FACTUM", detail: "Enter не подтверждён, кнопки нет", text_len: text.length } };
-    if ((pl && pl.click_via) === "debugger") await clickElement(button, "debugger");
-    else button.click();
-    return await confirm("click", selOf(button));
+    return out;
   }
 
   if (cmd === "attach_file") {
@@ -411,12 +491,14 @@ async function execTask(task) {
     }
     if (res && res.error) return { status: "error", payload: res };
     if (!res || res.ok !== true) return { status: "error", payload: { error: "SET_FILES_FAILED", detail: "MAIN не подтвердил установку файлов" } };
-    const button = firstMatch(p.send_button_selectors);
-    const leaf = findLeaf(task.payload.files[0] && task.payload.files[0].name, viaCdp ? (sc && sc.zone) : input, button);
-    if (!leaf && pl.files_len_untrusted) {
-      return { status: "error", payload: { error: "ATTACHMENT_UNCONFIRMED", detail: "leaf-чип с именем файла не найден" } };
+    const names = (task.payload.files || []).map((f) => f && f.name).filter(Boolean);
+    const button = resolveSendButton(input, pl, p);
+    const ready = await waitChipsReady(names, viaCdp ? (sc && sc.zone) : input, button, 15000);
+    const leaf = names[0] ? findLeaf(names[0], viaCdp ? (sc && sc.zone) : input, button) : null;
+    if (pl.files_len_untrusted && !ready.allReady) {
+      return { status: "error", payload: { error: "ATTACHMENT_UNCONFIRMED", detail: "не все чипы готовы", ready: ready.ready, total: ready.total, missing: ready.missing } };
     }
-    return { status: "ok", payload: { set_ok: !!res && res.ok, leaf: leaf ? selOf(leaf) : null, diag } };
+    return { status: "ok", payload: { set_ok: !!res && res.ok, chips_ready: ready.ready, total: ready.total, missing: ready.missing, spinner: ready.spinner, leaf: leaf ? selOf(leaf) : null, diag } };
   }
 
   if (cmd === "chip_remove") {

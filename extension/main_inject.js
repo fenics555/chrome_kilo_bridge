@@ -42,23 +42,31 @@ window.__kbMain = function (action, args) {
       });
       const leaf = (zone && findLeaf(zone)) || findLeaf(document);
       if (!leaf) return { error: "NO_CHIP_LEAF", name: args.name, zone: zone ? zone.tagName.toLowerCase() + (zone.className ? "." + String(zone.className).trim().split(/\s+/)[0] : "") : null, file_inputs: document.querySelectorAll("input[type=file]").length };
-      const ariaNamed = (el) => {
+      const txt = (el) => (el.getAttribute ? ((el.getAttribute("aria-label") || "") + " " + (el.getAttribute("title") || "")) : "") + " " + String((el.className && el.className.baseVal !== undefined ? el.className.baseVal : el.className) || "");
+      const isClose = (el) => /удал|remove|убрать|close|delete|\bclear\b|[×✕✖]/i.test(txt(el));
+      const ariaBtn = [...document.querySelectorAll("[aria-label],[title]")].find((el) => {
         const s = (el.getAttribute("aria-label") || "") + " " + (el.getAttribute("title") || "");
-        return /удал|remove|убрать/i.test(s) && s.includes(args.name);
-      };
-      const ariaBtn = [...document.querySelectorAll("[aria-label],[title]")].find((el) => ariaNamed(el) && el.offsetParent !== null);
+        return /удал|remove|убрать/i.test(s) && s.includes(args.name) && el.offsetParent !== null;
+      });
       if (ariaBtn) {
         ariaBtn.click();
-        return { ok: true, clicked: ariaBtn.tagName.toLowerCase(), name: args.name, leaf: leaf.tagName.toLowerCase(), mode: "aria" };
+        return { ok: true, clicked: "aria:" + ariaBtn.tagName.toLowerCase(), name: args.name, leaf: leaf.tagName.toLowerCase(), mode: "aria" };
       }
-      const chip = leaf.closest("[class]") || leaf.parentElement;
-      const dump = chip ? [...chip.querySelectorAll("button,[role=button],[aria-label],svg")].slice(0, 8).map((e) => [e.tagName.toLowerCase(), e.getAttribute("aria-label") || e.getAttribute("title") || "", String(e.className || "").slice(0, 30)]) : null;
-      const label = (el) => /удал|remove|убрать/i.test((el.getAttribute("aria-label") || "") + " " + (el.getAttribute("title") || ""));
-      const all = chip ? [...chip.querySelectorAll("button,[role=button],[aria-label]")] : [];
-      const btn = all.find(label) || all.find((el) => el.tagName.toLowerCase() === "button") || (chip && chip.querySelector("button, [role=button], svg")) || chip;
-      if (!btn) return { error: "NO_CHIP_BUTTON", name: args.name, dump };
-      btn.click();
-      return { ok: true, clicked: btn.tagName.toLowerCase(), name: args.name, leaf: leaf.tagName.toLowerCase(), dump };
+      // Поднимаемся от leaf к контейнеру чипа и ищем именно кнопку закрытия (×), а не произвольный button.
+      let cur = leaf, dump = null, level = 0;
+      for (; level < 7 && cur; level++) {
+        const cand = [...cur.querySelectorAll("button,[role=button],[aria-label],[title],svg,div,span")];
+        if (!dump) dump = cand.slice(0, 12).map((e) => [e.tagName.toLowerCase(), e.getAttribute("aria-label") || e.getAttribute("title") || "", String((e.className && e.className.baseVal !== undefined ? e.className.baseVal : e.className) || "").slice(0, 30)]);
+        let target = cand.find(isClose);
+        if (!target) target = cand.find((e) => e.tagName.toLowerCase() === "svg" && (() => { const r = e.getBoundingClientRect(); return r.width > 0 && r.width <= 26; })());
+        if (target) {
+          try { target.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); } catch (e) { }
+          target.click();
+          return { ok: true, clicked: target.tagName.toLowerCase(), name: args.name, leaf: leaf.tagName.toLowerCase(), dump, level };
+        }
+        cur = cur.parentElement;
+      }
+      return { error: "NO_CHIP_CLOSE_BUTTON", name: args.name, leaf: leaf.tagName.toLowerCase(), dump };
     }
 
     if (action === "dropData") {

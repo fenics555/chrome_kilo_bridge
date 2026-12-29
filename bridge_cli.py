@@ -37,8 +37,13 @@ def parse(argv):
                 i += 1
                 continue
             if key == "text":
-                kw[key] = " ".join(rest[i + 1:])
-                break
+                vals, j = [], i + 1
+                while j < len(rest) and not rest[j].startswith("--"):
+                    vals.append(rest[j])
+                    j += 1
+                kw[key] = " ".join(vals)
+                i = j
+                continue
             if key == "text_file":
                 try:
                     kw["text"] = Path(rest[i + 1]).read_text(encoding="utf-8")
