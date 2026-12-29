@@ -85,7 +85,7 @@ if __name__ == "__main__":
     sys.modules.setdefault("bridge_core", sys.modules[__name__])
 BRIDGE_SIGNATURE = "[BRIDGE:]"
 QUESTION_RE = re.compile(r"(готов|подтвердите|нужно решение|вопрос|ready to implement\?|\?\s*$)", re.I)
-COMMANDS = ["status", "send", "read", "send_file", "send_files", "pause", "resume", "report", "journal",
+COMMANDS = ["status", "send", "read", "send_file", "send_files", "send_attach_wait", "pause", "resume", "report", "journal",
             "config", "daemon", "tabs", "tab_select", "launch", "tab_open", "policy", "ext_result", "chip_remove", "exec",
             "tab_list", "tab_switch", "navigate"]
 EXEC_ACTIONS = ["query", "wait", "watch", "click", "hover", "key", "activate"]
@@ -603,18 +603,73 @@ def cmd_daemon(action="status", **kw):
 
 
 ATTACH_TEXT = "Прикрепил файл, изучи, дай ответ"
+ATTACH_MAX_FILE_BYTES = 50 * 1024
+
+
+def _split_text_file(path, limit=ATTACH_MAX_FILE_BYTES):
+    """Авто-сплит крупного текстового/кодового файла по безопасной границе (строка) на части ≤limit.
+    Бинарный файл сплиту не поддаётся -> None (отказ по размеру)."""
+    raw = Path(path).read_bytes()
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    parts, cur, size = [], "", 0
+    for line in text.splitlines(keepends=True):
+        b = len(line.encode("utf-8"))
+        if b > limit:
+            if cur:
+                parts.append(cur)
+                cur, size = "", 0
+            enc = line.encode("utf-8")
+            for i in range(0, len(enc), limit):
+                parts.append(enc[i:i + limit].decode("utf-8", "replace"))
+            continue
+        if size + b > limit:
+            parts.append(cur)
+            cur, size = "", 0
+        cur += line
+        size += b
+    if cur:
+        parts.append(cur)
+    if len(parts) <= 1:
+        return None
+    tmpdir = ROOT / "tmp"
+    tmpdir.mkdir(parents=True, exist_ok=True)
+    p = Path(path)
+    out = []
+    for i, part in enumerate(parts, 1):
+        dst = tmpdir / ("%s.part%02d%s" % (p.stem, i, p.suffix or ".txt"))
+        dst.write_bytes(part.encode("utf-8"))
+        out.append(str(dst))
+    return out
 
 
 def _attach_validate(paths):
     files = [str(Path(p)) for p in paths if str(p or "").strip()]
     if not files:
-        return None, {"error": "ATTACHMENT_FILE_NOT_FOUND", "detail": "пути файлов не заданы"}
+        return None, [], {"error": "ATTACHMENT_FILE_NOT_FOUND", "detail": "пути файлов не заданы"}
     missing = [p for p in files if not Path(p).is_file()]
     if missing:
-        return None, {"error": "ATTACHMENT_FILE_NOT_FOUND", "missing": missing}
+        return None, [], {"error": "ATTACHMENT_FILE_NOT_FOUND", "missing": missing}
     if len(files) > 5:
-        return None, {"error": "ATTACHMENT_TOO_MANY_FILES", "limit": 5, "count": len(files)}
-    return files, None
+        return None, [], {"error": "ATTACHMENT_TOO_MANY_FILES", "limit": 5, "count": len(files)}
+    out, split = [], []
+    for f in files:
+        blob = Path(f).read_bytes()
+        if len(blob) > ATTACH_MAX_FILE_BYTES:
+            parts = _split_text_file(f)
+            if not parts:
+                return None, [], {"error": "ATTACH_FILE_TOO_LARGE", "file": f,
+                                  "limit": ATTACH_MAX_FILE_BYTES, "bytes": len(blob),
+                                  "detail": "текстовый/кодовый файл >50 КБ не декодируется как UTF-8 (бинарный) — отказ"}
+            split.append({"path": f, "parts": parts, "bytes": len(blob)})
+            out.extend(parts)
+        else:
+            out.append(f)
+    if len(out) > 5:
+        return None, [], {"error": "ATTACH_TOO_MANY_FILES_AFTER_SPLIT", "limit": 5, "count": len(out)}
+    return out, split, None
 
 
 def _adapt_md(files, cfg):
@@ -647,33 +702,75 @@ def _cleanup_adapted(adapted):
             pass
 
 
-def _send_with_adaptation(files, text, **kw):
+def _cleanup_split(split):
+    for s in split or []:
+        for part in s.get("parts") or []:
+            try:
+                Path(part).unlink()
+            except OSError:
+                pass
+
+
+def _send_with_adaptation(files, text, split=None, **kw):
     cfg = load_config()
     send_files, adapted = _adapt_md(files, cfg)
     try:
         res = run("attach_file", paths=send_files, text=text or ATTACH_TEXT, **kw)
     finally:
         _cleanup_adapted(adapted)
+        _cleanup_split(split)
     if isinstance(res, dict):
         res["files"] = files
         res["attachments_sent"] = send_files
         if adapted:
             res["attach_md_workaround"] = adapted
+        if split:
+            res["auto_split"] = split
     return res
 
 
 def cmd_send_file(path="", text="", **kw):
-    files, err = _attach_validate([path])
+    files, split, err = _attach_validate([path])
     if err:
         return err
-    return _send_with_adaptation(files, text, **kw)
+    return _send_with_adaptation(files, text, split=split, **kw)
 
 
 def cmd_send_files(paths=None, text="", **kw):
-    files, err = _attach_validate(list(paths or []))
+    files, split, err = _attach_validate(list(paths or []))
     if err:
         return err
-    return _send_with_adaptation(files, text, **kw)
+    return _send_with_adaptation(files, text, split=split, **kw)
+
+
+def cmd_send_attach_wait(paths=None, text="", timeout=None, **kw):
+    """Одной кнопкой: attach(файлы) -> гейт чипов -> send(текст) -> пост-чек доставки ->
+    ожидание конца стриминга -> верификация нового ответа."""
+    files, split, err = _attach_validate(list(paths or []))
+    if err:
+        return err
+    res = _send_with_adaptation(files, text or ATTACH_TEXT, split=split, **kw)
+    if not isinstance(res, dict):
+        return {"cmd": "send_attach_wait", "error": "ATTACH_RESULT_BAD", "detail": str(res)[:150]}
+    if res.get("error"):
+        return res
+    if res.get("simulated"):
+        return {"cmd": "send_attach_wait", "ok": True, "simulated": True, "attach": res}
+    answer = run("read", timeout=float(timeout or 60), **kw)
+    if not isinstance(answer, dict) or answer.get("error"):
+        return {"cmd": "send_attach_wait",
+                "error": (answer or {}).get("error") or "NO ANSWER",
+                "detail": "стриминг не дождался / ответа нет", "attach": res, "answer": answer}
+    ans_text = str(answer.get("text") or "")
+    sent_sha = res.get("sha256") or sha(str(res.get("sent") or text or ATTACH_TEXT))
+    verified = bool(ans_text) and sha(ans_text) != sent_sha and not is_echo(ans_text)
+    if not verified:
+        return {"cmd": "send_attach_wait", "error": "ANSWER_NOT_VERIFIED",
+                "detail": "новый ответ не подтверждён: пусто/эхо/совпадает с отправленным",
+                "attach": res, "answer": answer}
+    return {"cmd": "send_attach_wait", "ok": True, "attach": res, "answer": answer,
+            "answer_verified": True, "answer_sha256": sha(ans_text),
+            "stream_end": "явный стоп-маркер", "via": "engine/send_attach_wait"}
 
 
 def cmd_ext_result(task_id="", status="", payload=None, **kw):
@@ -722,6 +819,7 @@ HANDLERS = {"status": cmd_status, "report": cmd_report, "pause": cmd_pause, "res
             "journal": cmd_journal, "config": cmd_config, "daemon": cmd_daemon,
             "tabs": cmd_tabs, "tab_select": cmd_tab_select, "launch": cmd_launch,
             "tab_open": cmd_tab_open, "send_file": cmd_send_file, "send_files": cmd_send_files,
+            "send_attach_wait": cmd_send_attach_wait,
             "policy": cmd_policy, "ext_result": cmd_ext_result, "chip_remove": cmd_chip_remove,
             "exec": cmd_exec, "tab_list": cmd_tab_list, "tab_switch": cmd_tab_switch, "navigate": cmd_navigate}
 

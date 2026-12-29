@@ -17,7 +17,7 @@ except Exception as exc:  # noqa: BLE001
 else:
     TRANSPORT_ERROR = ""
 
-USAGE = ("python -X utf8 bridge_cli.py <status|send|read|send_file|send_files|chip_remove|exec|pause|resume|"
+USAGE = ("python -X utf8 bridge_cli.py <status|send|read|send_file|send_files|send_attach_wait|chip_remove|exec|pause|resume|"
          "report|journal|config|daemon|tabs|tab_list|tab_select|tab_switch|tab_open|navigate|launch|policy> [args] [--json]")
 BOOL_KEYS = {"intercept_chooser"}
 INT_KEYS = {"limit", "timeout_ms", "duration_ms", "max_events"}
@@ -73,6 +73,8 @@ def main(argv=None):
     if kw.get("_cli_error"):
         res = {"cmd": cmd, "error": kw.pop("_cli_error")}
     else:
+        if isinstance(kw.get("paths"), str):
+            kw["paths"] = [s.strip() for s in kw["paths"].split(";") if s.strip()]
         wait = None
         if cmd == "exec":
             act = str(kw.get("action") or "").lower()
@@ -80,6 +82,8 @@ def main(argv=None):
                 wait = int(kw.get("duration_ms") or 5000) / 1000.0 + 25
             else:
                 wait = int(kw.get("timeout_ms") or 3000) / 1000.0 + 10
+        elif cmd == "send_attach_wait":
+            wait = float(kw.get("timeout") or 60) + 10
         res = bridge_client.call(cmd, timeout=wait, **kw)
     if TRANSPORT_ERROR:
         res["transport_import_error"] = TRANSPORT_ERROR

@@ -10,8 +10,20 @@
   "gui_port": 11520,
   "gui_bat": null,
   "readme": "README.md",
-  "cli": ["python -X utf8 bridge_cli.py status|send|read|send_file|send_files|chip_remove|exec|pause|resume|report|journal|config|daemon|tabs|tab_list|tab_select|tab_switch|tab_open|navigate|launch|policy --json"],
-  "commands": ["status", "send", "read", "send_file", "send_files", "chip_remove", "exec", "pause", "resume", "report", "journal", "config", "daemon", "tabs", "tab_list", "tab_select", "tab_switch", "tab_open", "navigate", "launch", "policy", "schema", "ping"],
+  "cli": ["python -X utf8 bridge_cli.py status|send|read|send_file|send_files|send_attach_wait|chip_remove|exec|pause|resume|report|journal|config|daemon|tabs|tab_list|tab_select|tab_switch|tab_open|navigate|launch|policy --json"],
+  "commands": ["status", "send", "read", "send_file", "send_files", "send_attach_wait", "chip_remove", "exec", "pause", "resume", "report", "journal", "config", "daemon", "tabs", "tab_list", "tab_select", "tab_switch", "tab_open", "navigate", "launch", "policy", "schema", "ping"],
+  "command_schemas": {
+    "send_attach_wait": {
+      "type": "object",
+      "properties": {
+        "paths": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 5},
+        "text": {"type": "string"},
+        "timeout": {"type": "number", "minimum": 5}
+      },
+      "required": ["paths"],
+      "additionalProperties": false
+    }
+  },
   "inputs": [
     {"name": "cdp_port", "type": "int", "default": 9222, "desc": "CDP-порт Chrome"},
     {"name": "ui_port", "type": "int", "default": 11520, "desc": "порт пульта UI"},
@@ -25,7 +37,7 @@
   "outputs": {"journal": "journal\\sent.jsonl", "log": "logs\\bridge.jsonl (мягкий home_log, иначе fallback рядом)"},
   "settings": "config.json",
   "api_adapter": "bridge_api_adapter.py",
-  "api": {"in": "api\\in\\*.json", "out": "api\\out\\*.json", "commands": ["status", "send", "read", "send_file", "send_files", "chip_remove", "exec", "pause", "resume", "report", "journal", "config", "daemon", "tabs", "tab_list", "tab_select", "tab_switch", "tab_open", "navigate", "launch", "policy", "schema", "ping"]},
+  "api": {"in": "api\\in\\*.json", "out": "api\\out\\*.json", "commands": ["status", "send", "read", "send_file", "send_files", "send_attach_wait", "chip_remove", "exec", "pause", "resume", "report", "journal", "config", "daemon", "tabs", "tab_list", "tab_select", "tab_switch", "tab_open", "navigate", "launch", "policy", "schema", "ping"]},
   "deps": ["psutil"],
   "approval": false
 }

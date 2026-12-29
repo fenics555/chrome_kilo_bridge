@@ -197,7 +197,8 @@ def _js_read(selectors):
             "return !!(el.closest&&el.closest('footer,header,nav,aside'));}"
             "for(var i=0;i<sels.length;i++){var els=document.querySelectorAll(sels[i]);"
             "for(var j=els.length-1;j>=0;j--){var el=els[j];if(bad(el))continue;var t=el.textContent.trim();"
-            "if(t){return {text:t,source_selector:sels[i],len:t.length,element_tag:el.tagName};}}}"
+            "if(t){return {text:t,source_selector:sels[i],len:t.length,element_tag:el.tagName,"
+            "streaming:!!document.querySelector('[class*=\"typing\"],[aria-busy=\"true\"]')};}}}"
             "var input=!!document.querySelector('[contenteditable=\"true\"],textarea');"
             "return {error:'NO DOM MATCH — блок ответа модели не найден',checked:sels,chat_empty:input,"
             "note:input?'чат пуст: ответа модели ещё нет':'на странице нет поля чата'};})()") % json.dumps(selectors, ensure_ascii=False)
@@ -213,7 +214,8 @@ def _looks_unfinished(text):
 
 
 def _stabilized_read(evaluate, selectors, timeout=8.0, interval=0.6):
-    """Анти-стриминг: два совпадающих замера через interval и без незавершённого thinking."""
+    """Явный стоп-маркер стриминга: индикаторов нет + текст совпал дважды; недождание —
+    явная ошибка «НЕПОЛНЫЙ ОТВЕТ» (код 1005), а не мягкая эвристика с последним снимком."""
     deadline = time.time() + max(3.0, float(timeout))
     prev = None
     last = None
@@ -221,11 +223,14 @@ def _stabilized_read(evaluate, selectors, timeout=8.0, interval=0.6):
         last = evaluate(_js_read(selectors))
         if last and not last.get("error"):
             t = last.get("text") or ""
-            if t and t == prev and not _looks_unfinished(t):
+            if t and t == prev and not last.get("streaming") and not _looks_unfinished(t):
                 return last
             prev = t
         time.sleep(interval)
-    return last
+    return {"error": "НЕПОЛНЫЙ ОТВЕТ", "code": 1005,
+            "detail": "стриминг не завершился: стоп-маркер (стабилизация без индикаторов) не достигнут",
+            "timeout": max(3.0, float(timeout)),
+            "last_seen": (last or {}).get("text", "")[:160]}
 
 
 def _js_send(selectors, text):
@@ -293,16 +298,65 @@ def _js_post_factum(selector, text):
             "return {cleared:cur!==text&&cur!==null,message_found:msg};})(%s,%s)") % (json.dumps(selector, ensure_ascii=False), json.dumps(text, ensure_ascii=False))
 
 
-def _post_factum(evaluate, selector, text, timeout=6.0, require_clear=False):
+def _post_factum(evaluate, selector, text, timeout=6.0, require_clear=False, require_message=True):
     deadline = time.time() + timeout
     last = {}
     while time.time() < deadline:
         last = evaluate(_js_post_factum(selector, text)) or {}
-        if last.get("cleared") or (last.get("message_found") and not require_clear):
+        if last.get("message_found") and (not require_clear or last.get("cleared")):
             return {"ok": True, "selector": selector, "post_factum": last}
         time.sleep(0.15)
-    return {"error": "NO POST-FACTUM: поле не очищено, сообщение не появилось в DOM",
-            "selector": selector, "post_factum": last}
+    return {"error": "NO POST-FACTUM: message_found обязателен — доставка в DOM не подтверждена",
+            "code": 1006, "selector": selector, "post_factum": last}
+
+
+ATTACH_GATE_CODE = 1004
+SEND_VERIFY_CODE = 1006
+
+
+def _js_send_state():
+    return ("(function(){var btn=document.querySelector('button[aria-label*=\"Send\"],button[aria-label*=\"Отправить\"],"
+            "button[aria-label*=\"Отправ\"],button[aria-label*=\"send\"],button[type=\"submit\"]');"
+            "return {send_button:!!btn,send_disabled:!!(btn&&btn.disabled)};})()")
+
+
+def _js_attach_gate(name):
+    """Честный гейт вложений: chip = leaf-элемент с именем (не подстрока родителя), спиннер исчез, Send разблокирован."""
+    return ("(function(name){var fi=document.querySelector('input[type=\"file\"]');"
+            "var leaf=false;var all=document.querySelectorAll('div,section,article,p,span,li,button');"
+            "for(var i=0;i<all.length;i++){var e=all[i];"
+            "if(fi&&(e===fi||fi.contains(e))){continue;}"
+            "var t=(e.textContent||'').trim();"
+            "if(t.indexOf(name)<0){continue;}"
+            "if(e.querySelector('*')){continue;}"
+            "leaf=true;break;}"
+            "var spin=document.querySelector('[class*=\"spin\"],[class*=\"loading\"],[aria-busy=\"true\"]');"
+            "var btn=document.querySelector('button[aria-label*=\"Send\"],button[aria-label*=\"Отправить\"],"
+            "button[aria-label*=\"Отправ\"],button[aria-label*=\"send\"],button[type=\"submit\"]');"
+            "var n=fi&&fi.files?fi.files.length:0;"
+            "return {file_input:!!fi,files:n,chip_leaf:leaf,spinner:!!spin,"
+            "send_button:!!btn,send_disabled:!!(btn&&btn.disabled)};})(%s)") % json.dumps(name, ensure_ascii=False)
+
+
+def _attach_gate_ok(g):
+    return bool(g.get("chip_leaf")) and not g.get("spinner") and bool(g.get("send_button")) \
+        and not g.get("send_disabled")
+
+
+def _strict_delivery(evaluate, selector, text, timeout=6.0, max_retries=2, retry_fn=None):
+    """Жёсткий пост-чек: message_found обязателен; при незакрытом поле/недоставке — до max_retries отправок."""
+    fact = _post_factum(evaluate, selector, text, timeout, require_clear=True)
+    attempts = 1
+    while not fact.get("ok") and attempts <= max_retries:
+        attempts += 1
+        if retry_fn:
+            try:
+                retry_fn()
+            except (RuntimeError, ConnectionError, TimeoutError, OSError) as e:
+                fact["retry_note"] = str(e)[:120]
+        fact = _post_factum(evaluate, selector, text, timeout, require_clear=True)
+    fact["delivery_attempts"] = attempts
+    return fact
 
 
 class WsClient:
@@ -637,40 +691,37 @@ def send_attach(paths, text="", tab=None, port=None, config=None, timeout=20.0):
         node_id = cdp.set_file_input('input[type="file"]', files)
         file_at_input = cdp.evaluate(_js_input_file_size()) or {}
         names = [os.path.basename(f) for f in files]
-        state = cdp.evaluate(_js_attach_state(names[0])) or {}
+        state = cdp.evaluate(_js_attach_gate(names[0])) or {}
         deadline = time.time() + timeout
-        while not (state.get("files") or state.get("preview")) and time.time() < deadline:
+        while time.time() < deadline and not _attach_gate_ok(state):
             time.sleep(0.3)
-            state = cdp.evaluate(_js_attach_state(names[0])) or {}
-        if not (state.get("files") or state.get("preview")):
-            bridge_core.soft_log("attach", f"ATTACHMENT_UNSUPPORTED (files=0) tab={tab['id']}")
-            return {"error": "ATTACHMENT_UNSUPPORTED",
-                    "detail": "файл не принят input[type=file] — вложение не поддерживается",
+            state = cdp.evaluate(_js_attach_gate(names[0])) or {}
+        if not _attach_gate_ok(state):
+            bridge_core.soft_log("attach", f"ATTACH_GATE_TIMEOUT tab={tab['id']} gate={state}")
+            return {"error": "ATTACH_GATE_TIMEOUT", "code": ATTACH_GATE_CODE,
+                    "detail": "chip-leaf не готов / спиннер не исчез / Send заблокирован; "
+                              "set_ok с leaf:null и files.length сами по себе — не успех",
                     "attachment": state, "file_at_input": file_at_input, "tab": tab}
-        time.sleep(2.0)
         val = cdp.evaluate(_js_send(selectors, signed))
-        clicked = {}
+        clicked = {"gate": state}
         if val and not val.get("error"):
+            sel = val.get("selector")
             rect = cdp.evaluate(_js_send_btn_rect()) or {}
-            clicked = {"rect": rect}
+            clicked["rect"] = rect
             if rect.get("found"):
                 cdp.click_point(rect.get("x"), rect.get("y"))
                 clicked["via"] = "mouse:" + str(rect.get("via"))
             else:
                 clicked["via"] = "none"
-            sel = val.get("selector")
-            val = _post_factum(cdp.evaluate, sel, signed, min(timeout, 3.0), require_clear=True)
-            if val.get("error"):
+            def retry():
+                cdp.evaluate(_js_send(selectors, signed))
                 fallback = cdp.evaluate(_js_click_send()) or {}
                 clicked["element_click"] = fallback
                 if not fallback.get("clicked"):
-                    try:
-                        cdp.real_enter()
-                    except (RuntimeError, ConnectionError, TimeoutError, OSError) as e:
-                        val["note_real_enter"] = str(e)
-                val = _post_factum(cdp.evaluate, sel, signed, min(timeout, 5.0), require_clear=True)
-                if val.get("ok"):
-                    val["via_real_key"] = True
+                    cdp.real_enter()
+            val = _strict_delivery(cdp.evaluate, sel, signed, min(timeout, 5.0), retry_fn=retry)
+            if val.get("ok"):
+                val["via_verify"] = "strict_post_factum"
     except (RuntimeError, ConnectionError, TimeoutError, OSError) as e:
         return {"error": f"CDP attach: {e}"}
     finally:
@@ -687,7 +738,7 @@ def send_attach(paths, text="", tab=None, port=None, config=None, timeout=20.0):
     bridge_core.soft_log("attach", f"chrome tab={tab['id']} ok files={len(files)}")
     return {"ok": True, "attached": names, "node_id": node_id, "attachment": state,
             "send_click": clicked, "file_at_input": file_at_input, "manifest": manifest,
-            "sent": signed, "tab": tab, "via": "CDP/attach"}
+            "sent": signed, "sha256": digest, "tab": tab, "via": "CDP/attach"}
 
 
 def send_message(text, tab=None, port=None, config=None, timeout=10.0):
@@ -739,24 +790,23 @@ def send_message(text, tab=None, port=None, config=None, timeout=10.0):
         val = cdp.evaluate(_js_send(selectors, signed))
         if val and not val.get("error"):
             sel = val.get("selector")
-            val = _post_factum(cdp.evaluate, sel, signed, min(timeout, 3.0))
-            if val.get("error") and rule.get("click_fallback"):
-                rect = cdp.evaluate(_js_send_btn_rect()) or {}
-                if rect.get("found"):
-                    cdp.click_point(rect.get("x"), rect.get("y"))
-                    val["via_click"] = "mouse:" + str(rect.get("via"))
-                else:
+            state = cdp.evaluate(_js_send_state()) or {}
+            if state.get("send_button") and state.get("disabled"):
+                val = {"error": "SEND LOCKED: кнопка Send заблокирована", "code": SEND_VERIFY_CODE,
+                       "selector": sel, "send_state": state}
+            else:
+                def retry():
+                    cdp.evaluate(_js_send(selectors, signed))
                     clicked = cdp.evaluate(_js_click_send()) or {}
-                    val["via_click"] = "element" if clicked.get("clicked") else "none"
-                val = _post_factum(cdp.evaluate, sel, signed, min(timeout, 3.0))
-            if val.get("error"):
-                try:
-                    cdp.real_enter()
-                except (RuntimeError, ConnectionError, TimeoutError, OSError) as e:
-                    val["note_real_enter"] = str(e)
-                val = _post_factum(cdp.evaluate, sel, signed, min(timeout, 3.0))
+                    if not clicked.get("clicked") and rule.get("click_fallback"):
+                        rect = cdp.evaluate(_js_send_btn_rect()) or {}
+                        if rect.get("found"):
+                            cdp.click_point(rect.get("x"), rect.get("y"))
+                    if not clicked.get("clicked"):
+                        cdp.real_enter()
+                val = _strict_delivery(cdp.evaluate, sel, signed, min(timeout, 6.0), retry_fn=retry)
                 if val.get("ok"):
-                    val["via_real_key"] = True
+                    val["via_verify"] = "strict_post_factum"
     except (RuntimeError, ConnectionError, TimeoutError, OSError) as e:
         return {"error": f"CDP send: {e}"}
     finally:

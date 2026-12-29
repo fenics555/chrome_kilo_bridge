@@ -48,8 +48,8 @@ POST_ROUTES = {"send": "send", "read": "read", "send_file": "send_file", "send_f
                 "ext/result": "ext_result",
                 "chip/remove": "chip_remove",
                  "exec": "exec",
-                 "daemon/start": "daemon", "daemon/stop": "daemon",
-                 "audit_bridge": "audit_bridge"}
+                  "daemon/start": "daemon", "daemon/stop": "daemon",
+                  "send_attach_wait": "send_attach_wait"}
 
 
 def build_kwargs(cmd, seg, body):
@@ -85,6 +85,15 @@ def build_kwargs(cmd, seg, body):
         else:
             kw["paths"] = [str(p) for p in raw if str(p).strip()]
         kw["text"] = str(body.get("text") or "")
+    elif cmd == "send_attach_wait":
+        raw = body.get("paths") or body.get("path") or []
+        if isinstance(raw, str):
+            kw["paths"] = [p.strip() for p in raw.split(";") if p.strip()]
+        else:
+            kw["paths"] = [str(p) for p in raw if str(p).strip()]
+        kw["text"] = str(body.get("text") or "")
+        if body.get("timeout"):
+            kw["timeout"] = float(body["timeout"])
     elif cmd == "ext_result":
         kw["task_id"] = str(body.get("task_id") or "")
         kw["status"] = str(body.get("status") or "")
