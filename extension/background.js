@@ -6,8 +6,17 @@
 
 const PULT = "http://127.0.0.1:11520";
 const WAIT = 20;
+const BASE_DELAY_MS = 5000;
+const BACKOFF_CAP_MS = 30000;
+const GUARD_STALE_MS = 60000;
 
 let clientId = "";
+let loopToken = "";
+let loopRunning = false;
+let loopRecord = null;
+let backoffMs = BASE_DELAY_MS;
+let quotaMs = 0;
+const POLLS_INFLIGHT = new Set();
 
 async function loadClient() {
   if (clientId) return clientId;
@@ -131,25 +140,34 @@ async function setFilesCdp(target, selectors, paths) {
 }
 
 async function apiPoll(op, tabId, wait, url) {
-  const u = new URL(PULT + "/api/ext/poll");
-  u.searchParams.set("wait", String(wait || WAIT));
-  u.searchParams.set("client_id", await loadClient());
-  if (tabId) u.searchParams.set("tab_id", String(tabId));
-  if (op) u.searchParams.set("op", op);
-  if (url) u.searchParams.set("url", String(url));
-  let r;
+  const inflightKey = String(tabId || "");
+  if (inflightKey && POLLS_INFLIGHT.has(inflightKey)) return null;
+  if (inflightKey) POLLS_INFLIGHT.add(inflightKey);
   try {
-    r = await fetch(u.toString(), { signal: AbortSignal.timeout((WAIT + 6) * 1000) });
-  } catch {
-    return null;
+    const u = new URL(PULT + "/api/ext/poll");
+    u.searchParams.set("wait", String(wait || WAIT));
+    u.searchParams.set("client_id", await loadClient());
+    if (tabId) u.searchParams.set("tab_id", String(tabId));
+    if (op) u.searchParams.set("op", op);
+    if (url) u.searchParams.set("url", String(url));
+    let r;
+    try {
+      r = await fetch(u.toString(), { signal: AbortSignal.timeout((WAIT + 6) * 1000) });
+    } catch {
+      return { error: "network" };
+    }
+    const backoffSec = Number(r.headers.get("X-KB-Backoff") || 0);
+    if (r.status === 204) return backoffSec ? { backoff: backoffSec } : null;
+    const j = await r.json().catch(() => null);
+    if (!j) return null;
+    if (backoffSec) j.backoff = backoffSec;
+    if (j.target_domain) {
+      try { await chrome.storage.local.set({ kb_target_domain: j.target_domain }); } catch (e) { }
+    }
+    return j;
+  } finally {
+    if (inflightKey) POLLS_INFLIGHT.delete(inflightKey);
   }
-  if (r.status === 204) return null;
-  const j = await r.json().catch(() => null);
-  if (!j) return null;
-  if (j.target_domain) {
-    try { await chrome.storage.local.set({ kb_target_domain: j.target_domain }); } catch (e) { }
-  }
-  return j;
 }
 
 async function report(taskId, status, payload) {
@@ -330,7 +348,31 @@ async function pickTab() {
   } catch (e) { return null; }
 }
 
+// S1: single-instance guard. Флаг в storage.session переживает перезапуск SW после reload —
+// проверка живости: flag + timestamp; протухший (>60 с без poll) считается мёртвым и перезаписывается.
+async function claimMainLoop() {
+  try {
+    const st = await chrome.storage.session.get("kb_mainloop_active");
+    const rec = st.kb_mainloop_active;
+    if (rec && rec.token && rec.token !== loopToken && Date.now() - Number(rec.last_poll || 0) <= GUARD_STALE_MS) return false;
+    if (!loopToken) loopToken = crypto.randomUUID();
+    loopRecord = { token: loopToken, started_at: Date.now(), last_poll: Date.now() };
+    await chrome.storage.session.set({ kb_mainloop_active: loopRecord });
+  } catch (e) { /* session storage недоступна — одиночный инстанс в этом процессе */ }
+  return true;
+}
+
+function errorBackoff() {
+  const delay = backoffMs;
+  backoffMs = Math.min(backoffMs * 2, BACKOFF_CAP_MS);
+  return delay;
+}
+
 async function mainLoop() {
+  if (loopRunning) return;
+  if (!(await claimMainLoop())) return;
+  loopRunning = true;
+  let nextDelay = backoffMs;
   try {
     await loadClient();
     const pollTab = await pickTab();
@@ -338,6 +380,19 @@ async function mainLoop() {
     try { const tb = pollTab ? await chrome.tabs.get(pollTab) : null; pollUrl = (tb && tb.url) || ""; } catch (e) { }
     console.log("[kb] v1.0.1 poll tab=" + String(pollTab) + " at " + Date.now());
     const resp = await apiPoll(null, pollTab, WAIT, pollUrl);
+    if (loopRecord) {
+      loopRecord.last_poll = Date.now();
+      try { await chrome.storage.session.set({ kb_mainloop_active: loopRecord }); } catch (e) { }
+    }
+    if (resp && (resp.error === "TOO_MANY_POLLS" || resp.error === "network")) {
+      nextDelay = errorBackoff();
+    } else {
+      backoffMs = BASE_DELAY_MS;
+      nextDelay = backoffMs;
+    }
+    if (resp && resp.chat_state === "quota_exceeded") quotaMs = 60000;
+    else if (resp && resp.backoff) quotaMs = Math.max(1, Number(resp.backoff) || 60) * 1000;
+    else quotaMs = 0;
     const task = resp && resp.task;
     console.log("[kb] poll done", !!task);
     if (task) {
@@ -348,9 +403,11 @@ async function mainLoop() {
   } catch (e) {
     const msg = String((e && e.message) || e);
     console.error("[kb] poll error", msg);
+    nextDelay = errorBackoff();
     try { await chrome.storage.local.set({ kb_last_error: msg, kb_last_error_at: Date.now() }); } catch (x) {}
   } finally {
-    setTimeout(() => mainLoop(), 5000);
+    loopRunning = false;
+    setTimeout(() => mainLoop(), quotaMs || nextDelay);
   }
 }
 

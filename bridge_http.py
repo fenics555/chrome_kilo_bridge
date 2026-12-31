@@ -7,6 +7,7 @@ E5: /api/config (только через bridge_core.save_config), /api/chrome/l
 в dry-run — симуляция тиков). Логика не дублируется.
 Запуск: python -X utf8 bridge_http.py [port]
 """
+import hashlib
 import json
 import sys
 import threading
@@ -42,6 +43,34 @@ PLACEHOLDER = ('<!doctype html><html lang="ru"><head><meta charset="utf-8">'
                '<title>chrome_kilo_bridge — пульт (E5)</title></head>'
                '<body><h1>МОСТ CHROME↔KILO</h1><p>placeholder E5 — UI заполнит E5.</p></body></html>')
 
+# #3/#4 (server-side): ext_build = детерминированный SHA-256 содержимого extension/* (не mtime).
+EXT_BUILD = None
+EXT_BUILD_TS = ""
+
+
+def compute_ext_build():
+    global EXT_BUILD, EXT_BUILD_TS
+    folder = bridge_core.ROOT / "extension"
+    h = hashlib.sha256()
+    try:
+        for f in sorted(folder.iterdir()):
+            if f.is_file():
+                h.update(str(f.name).encode("utf-8"))
+                h.update(b"\x00")
+                h.update(f.read_bytes())
+    except Exception as exc:  # noqa: BLE001
+        bridge_core.soft_log("error", f"ext_build: {exc}")
+        return EXT_BUILD or ""
+    val = h.hexdigest()
+    if val != EXT_BUILD:
+        bridge_core.soft_log("ext_build", f"ext_build={val[:12]} prev={(EXT_BUILD or '-')[:12]}")
+        EXT_BUILD = val
+        EXT_BUILD_TS = bridge_core.utcnow()
+    return val
+
+
+EXT_BUILD = compute_ext_build()
+
 POST_ROUTES = {"send": "send", "read": "read", "send_file": "send_file", "send_files": "send_files", "pause": "pause", "resume": "resume",
                "report": "report", "journal": "journal", "status": "status",
                "config": "config", "daemon": "daemon", "tabs": "tabs",
@@ -54,7 +83,8 @@ POST_ROUTES = {"send": "send", "read": "read", "send_file": "send_file", "send_f
                  "exec": "exec",
                   "daemon/start": "daemon", "daemon/stop": "daemon",
                    "send_attach_wait": "send_attach_wait",
-                   "schema": "schema", "ping": "ping"}
+                   "schema": "schema", "ping": "ping",
+                   "ext_version": "ext_version"}
 
 
 def build_kwargs(cmd, seg, body):
@@ -157,17 +187,19 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
 
-    def _reply(self, body, code=200, ctype="application/json; charset=utf-8"):
+    def _reply(self, body, code=200, ctype="application/json; charset=utf-8", headers=None):
         raw = body.encode("utf-8")
         self.send_response(code)
         self._cors()
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
 
-    def _json(self, obj, code=200):
-        self._reply(json.dumps(obj, ensure_ascii=False), code)
+    def _json(self, obj, code=200, headers=None):
+        self._reply(json.dumps(obj, ensure_ascii=False), code, headers=headers)
 
     def do_OPTIONS(self):
         self.send_response(204)
@@ -208,6 +240,8 @@ class Handler(BaseHTTPRequestHandler):
             self._res(safe_run("daemon", action="status"))
         elif path == "/api/tabs":
             self._res(api_tabs())
+        elif path == "/api/ext_version":
+            self._json({"ext_build": compute_ext_build(), "ts": EXT_BUILD_TS or bridge_core.utcnow()})
         elif path == "/api/ext/poll":
             if ext_transport is None:
                 self._json({"ok": False, "error": "ext transport not registered"}, 503)
@@ -215,15 +249,21 @@ class Handler(BaseHTTPRequestHandler):
                 task = ext_transport.poll((q.get("client_id") or [""])[0], (q.get("tab_id") or [""])[0],
                                           int((q.get("wait") or [20])[0]), (q.get("op") or [None])[0],
                                           (q.get("url") or [""])[0])
+                eb = compute_ext_build()
+                hdr = {"X-Ext-Build": eb}
                 if task is None:
                     self.send_response(204)
                     self._cors()
+                    self.send_header("X-Ext-Build", eb)
+                    if str(bridge_core.get_state().get("chat_state") or "") == "quota_exceeded":
+                        self.send_header("X-KB-Backoff", "60")
                     self.end_headers()
                 elif isinstance(task, dict) and "error" in task:
-                    self._json({"ok": False, "error": task["error"]}, 400)
+                    self._json({"ok": False, "error": task["error"], "ext_build": eb}, 400, headers=hdr)
                 else:
                     self._json({"ok": True, "task": task,
-                                "target_domain": bridge_core.target_domain()})
+                                "target_domain": bridge_core.target_domain(), "ext_build": eb},
+                               headers=hdr)
         elif path in ("/app.js", "/ui/app.js"):
             if UI_JS_PATH.exists():
                 self._reply(UI_JS_PATH.read_text(encoding="utf-8"), ctype="application/javascript; charset=utf-8")
@@ -248,6 +288,9 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path.rstrip("/")
         seg = path[len("/api/"):] if path.startswith("/api/") else ""
         cmd = POST_ROUTES.get(seg)
+        if cmd == "ext_version":
+            self._json({"ext_build": compute_ext_build(), "ts": EXT_BUILD_TS or bridge_core.utcnow()})
+            return
         if cmd not in bridge_core.COMMANDS and cmd not in SERVICE_HANDLES:
             self._json({"ok": False, "error": f"unknown endpoint: {path}",
                         "commands": sorted(bridge_core.COMMANDS)}, 404)
