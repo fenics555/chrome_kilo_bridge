@@ -522,17 +522,19 @@ def is_echo(text):
 
 def verify_answer(ans_text, sent_sha, prev_answer_sha):
     """C2 (пакет 31.12.2026): ответ засчитан только если sha(answer) != sha(последнего ответа
-    ассистента до send (prev_answer_sha)) и != sha(sent) и не эхо. Иначе ANSWER_NOT_VERIFIED."""
+    ассистента до send (prev_answer_sha)) и != sha(sent) и не эхо. Иначе ANSWER_NOT_VERIFIED.
+    A4C (canonical sha): нормализация одна — canonical_text, raw и envelope дают один sha."""
     if not ans_text:
         return False
-    h = sha(ans_text)
+    h = sha(canonical_text(ans_text))
     return h != (prev_answer_sha or "") and h != sent_sha and not is_echo(ans_text)
 
 
 def record_answer_sha(text):
-    """sha последнего ответа ассистента (до следующего send) — опора для C2."""
+    """sha последнего ответа ассистента (до следующего send) — опора для C2.
+    A4C (canonical sha): та же нормализация, что в verify_answer."""
     st = get_state()
-    st["last_answer_sha"] = sha(text)
+    st["last_answer_sha"] = sha(canonical_text(text))
     save_state(st)
     return st["last_answer_sha"]
 
@@ -544,6 +546,12 @@ def strip_advisor_envelope(text):
         return t
     t = re.sub(r"\[ADVISOR_DATA[^\]]*\]\s*", "", t)
     return t.replace("[/ADVISOR_DATA]", "").strip()
+
+
+def canonical_text(text):
+    """A4C (canonical sha): ОДНА нормализация для sha ответа — canonical text.
+    raw и envelope дают один и тот же sha: конверт снимается, внешние пробелы нормализуются."""
+    return strip_advisor_envelope(str(text or "")).strip()
 
 
 def recent_sent_sha(digest, window_seconds=300, tab_id=None):
@@ -995,7 +1003,8 @@ def attach_statuses(paths, cfg=None):
     return out
 
 
-def _attach_validate(paths, cfg=None):
+def _attach_validate(paths, cfg=None, max_bytes_override=None, allow_split=True):
+    """D2: max_bytes — overrides для ext-пути (4 МБ); allow_split=False — reject ДО enqueue."""
     files = [str(Path(p)) for p in paths if str(p or "").strip()]
     if not files:
         return None, [], {"error": "ATTACHMENT_FILE_NOT_FOUND", "detail": "ни одного файла не задано"}
@@ -1003,6 +1012,8 @@ def _attach_validate(paths, cfg=None):
     if missing:
         return None, [], {"error": "ATTACHMENT_FILE_NOT_FOUND", "missing": missing}
     max_files, max_bytes, split_bytes = _attach_limits(cfg)
+    if max_bytes_override is not None:
+        max_bytes = int(max_bytes_override)
     if len(files) > max_files:
         return None, [], {"error": "ATTACHMENT_TOO_MANY_FILES", "limit": max_files, "count": len(files)}
     statuses = attach_statuses(files, cfg)
@@ -1013,16 +1024,22 @@ def _attach_validate(paths, cfg=None):
     out, split = [], []
     for f in files:
         blob = Path(f).read_bytes()
-        if len(blob) > max_bytes and _is_text_payload(f, blob):
-            try:
-                parts = _split_text_file(f, limit=split_bytes)
-            except ValueError as exc:
-                return None, [], {"error": "ENCODING_LOSS", "file": f, "detail": str(exc)[:160]}
-            if not parts:
-                out.append(f)
-            else:
-                split.append({"path": f, "parts": parts, "bytes": len(blob)})
-                out.extend(parts)
+        if len(blob) > max_bytes:
+            if not allow_split:
+                # D2 (пакет 31.12.2026): ext-путь — файл > лимита чанка отклоняется на валидации ДО enqueue
+                return None, [], {"error": "ATTACHMENT_CHUNK_TOO_LARGE", "file": f,
+                                  "limit_mb": max_bytes // (1024 * 1024),
+                                  "detail": "ext-путь: файл больше лимита чанка"}
+            if _is_text_payload(f, blob):
+                try:
+                    parts = _split_text_file(f, limit=split_bytes)
+                except ValueError as exc:
+                    return None, [], {"error": "ENCODING_LOSS", "file": f, "detail": str(exc)[:160]}
+                if not parts:
+                    out.append(f)
+                else:
+                    split.append({"path": f, "parts": parts, "bytes": len(blob)})
+                    out.extend(parts)
         else:
             out.append(f)
     if len(out) > max_files:
@@ -1168,8 +1185,10 @@ def cmd_send_attach_wait(paths=None, text="", timeout=None, **kw):
         return {"cmd": "send_attach_wait", "error": "ANSWER_NOT_VERIFIED",
                 "detail": "Р Р…Р С•Р Р†РЎвЂ№Р в„– Р С•РЎвЂљР Р†Р ВµРЎвЂљ Р Р…Р Вµ Р С—Р С•Р Т‘РЎвЂљР Р†Р ВµРЎР‚Р В¶Р Т‘РЎвЂР Р…: Р С—РЎС“РЎРѓРЎвЂљР С•/РЎРЊРЎвЂ¦Р С•/РЎРѓР С•Р Р†Р С—Р В°Р Т‘Р В°Р ВµРЎвЂљ РЎРѓ Р С•РЎвЂљР С—РЎР‚Р В°Р Р†Р В»Р ВµР Р…Р Р…РЎвЂ№Р С",
                 "attach": res, "answer": answer}
+    # A4C(б): sha проверенного ответа записывается в state (опора C2 для следующего send)
+    recorded_sha = record_answer_sha(ans_text)
     return {"cmd": "send_attach_wait", "ok": True, "attach": res, "answer": answer,
-            "answer_verified": True, "answer_sha256": sha(ans_text),
+            "answer_verified": True, "answer_sha256": recorded_sha,
             "stream_end": "РЎРЏР Р†Р Р…РЎвЂ№Р в„– РЎРѓРЎвЂљР С•Р С—-Р СР В°РЎР‚Р С”Р ВµРЎР‚", "via": "engine/send_attach_wait"}
 
 

@@ -67,7 +67,8 @@ def test_new_answer_and_recorded_sha():
         bridge_core.run = _mock_run({"read": "новый ответ"})
         r = bridge_core.cmd_send_attach_wait(paths=[str(f)], text=SENT, timeout=1)
         assert r.get("ok") is True and r.get("answer_verified") is True, r
-        assert bridge_core.sha("новый ответ") not in (bridge_core.get_state().get("last_answer_sha"), None), "read записал sha ответа"
+        # A4C(б): cmd_send_attach_wait записывает sha проверенного ответа (canonical)
+        assert bridge_core.get_state().get("last_answer_sha") == bridge_core.sha("новый ответ"), "A4C(б): record_answer_sha на проверенном ответе"
     finally:
         bridge_core.run = saved
     # read (mock) сам не пишет sha, но record_answer_sha — опора C2:
