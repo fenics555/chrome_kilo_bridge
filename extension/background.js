@@ -419,7 +419,7 @@ async function resumeLast() {
     try { await chrome.storage.session.set({ kb_last_inflight: null }); } catch (e) {}
     const resp = await apiPoll("resume", Number(last.tab_id), 1, "");
     const task = resp && resp.task;
-    if (task && task.task_id === last.task_id && task.state !== "stale_after_reload") await deliver(task);
+    if (task && task.task_id === last.task_id && task.state !== "stale_after_reload" && task.state !== "done") await deliver(task);
   } catch (e) { /* пульт или storage недоступны */ }
 }
 
