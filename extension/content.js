@@ -1,5 +1,11 @@
 "use strict";
-if (window.__kbContentInstance) {
+// #2: guard по живости мира. Мёртвый флаг от сиротского script (runtime invalidated после
+// reload расширения) перезаписывается: chrome.runtime?.id отсутствует/бросает → текущий
+// инстанс легитимен, а не «дубль».
+function kbWorldAlive() {
+  try { return Boolean(chrome.runtime?.id); } catch (e) { return false; }
+}
+if (window.__kbContentInstance && kbWorldAlive()) {
   console.log("[kb] dup instance skip");
 } else {
   window.__kbContentInstance = true;

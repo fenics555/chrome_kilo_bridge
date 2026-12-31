@@ -181,7 +181,60 @@ async function report(taskId, status, payload) {
   } catch {
     return { ok: false, error: "report fetch failed" };
   }
-  return r.json().catch(() => ({ ok: false, error: "bad json" }));
+  const out = r.json().catch(() => ({ ok: false, error: "bad json" }));
+  await recheckPendingBuild();
+  return out;
+}
+
+// #3 (клиентская часть auto-reload): ext_build из poll-ответа сравнивается с kb_last_reloaded_build
+// в storage.session. Защита reload-loop: на тот же build повторно не reload'ить, backoff 1 reload
+// на build; повторное несовпадение в тот же цикл — лог BUILD_MISMATCH_PERSISTENT.
+// #5/#6: reload только когда нет активной inflight/active read — иначе kb_reload_pending,
+// перепроверка после submit_result.
+function activeWork() {
+  return POLLS_INFLIGHT.size > 0 || LEASES.size > 0;
+}
+
+async function extBuildCheck(build) {
+  if (!build) return;
+  let st;
+  try {
+    st = await chrome.storage.session.get(["kb_last_reloaded_build", "kb_reload_pending", "kb_reload_attempts"]);
+  } catch (e) { return; /* session storage недоступна */ }
+  const last = st.kb_last_reloaded_build || "";
+  if (!last) {
+    try { await chrome.storage.session.set({ kb_last_reloaded_build: build }); } catch (e) { }
+    return;
+  }
+  if (last === build) return;
+  const attempts = st.kb_reload_attempts || {};
+  if (attempts[build]) {
+    console.error("[kb] BUILD_MISMATCH_PERSISTENT last=" + last + " build=" + build);
+    try { await chrome.storage.session.set({ kb_reload_pending: null }); } catch (e) { }
+    return;
+  }
+  if (activeWork()) {
+    try { await chrome.storage.session.set({ kb_reload_pending: { build: build, at: Date.now() } }); } catch (e) { }
+    console.log("[kb] build mismatch deferred: " + last + " != " + build);
+    return;
+  }
+  try {
+    await chrome.storage.session.set({
+      kb_last_reloaded_build: build,
+      kb_reload_attempts: Object.assign({}, attempts, { [build]: 1 }),
+      kb_reload_pending: null
+    });
+  } catch (e) { }
+  console.log("[kb] ext_build mismatch " + last + " -> " + build + ": chrome.runtime.reload()");
+  try { chrome.runtime.reload(); } catch (e) { console.error("[kb] reload failed", e); }
+}
+
+async function recheckPendingBuild() {
+  try {
+    const st = await chrome.storage.session.get("kb_reload_pending");
+    const pend = st && st.kb_reload_pending;
+    if (pend && pend.build && !activeWork()) await extBuildCheck(pend.build);
+  } catch (e) { /* session storage недоступна */ }
 }
 
 async function deliver(task) {
@@ -400,6 +453,7 @@ async function mainLoop() {
       await deliver(task);
       try { await chrome.storage.session.set({ kb_last_inflight: null }); } catch (e) {}
     }
+    await extBuildCheck(resp && resp.ext_build);
   } catch (e) {
     const msg = String((e && e.message) || e);
     console.error("[kb] poll error", msg);
