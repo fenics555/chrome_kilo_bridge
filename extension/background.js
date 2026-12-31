@@ -152,7 +152,7 @@ async function apiPoll(op, tabId, wait, url) {
     if (url) u.searchParams.set("url", String(url));
     let r;
     try {
-      r = await fetch(u.toString(), { signal: AbortSignal.timeout((WAIT + 6) * 1000) });
+      r = await fetch(u.toString(), { headers: { "X-Ext-Version": chrome.runtime.getManifest().version }, signal: AbortSignal.timeout((WAIT + 6) * 1000) });
     } catch {
       return { error: "network" };
     }

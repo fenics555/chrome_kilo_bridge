@@ -169,10 +169,24 @@ def enqueue(cmd, tab_id, payload=None, timeout=DEFAULT_TIMEOUT):
             "result": res, "ext_tab_id": tab}
 
 
-def poll(client_id, tab_id, wait=MAX_WAIT, op=None, url=None):
+def check_ext_version(hdr, tab=None):
+    """V2 (ТЗ 31.12.2026): сверка заголовка X-Ext-Version с ext_version из build.json (build_info).
+    Расхождение -> WARN EXT_VERSION_DRIFT; ответ не ломает. Пустой заголовок — не сверка."""
+    hdr = str(hdr or "").strip()
+    if not hdr:
+        return None
+    expected = str(bridge_core.build_info().get("version") or "").strip()
+    if not expected or hdr == expected:
+        return None
+    bridge_core.soft_log("EXT_VERSION_DRIFT", f"hdr={hdr} expected={expected} tab={tab or '-'}", level="WARN")
+    return {"hdr": hdr, "expected": expected}
+
+
+def poll(client_id, tab_id, wait=MAX_WAIT, op=None, url=None, ext_hdr=None):
     """Расширение->пульт: long-poll. None -> 204. Идемпотентность: та же pending-задача."""
     global POLLS_ACTIVE
     prune_seen()
+    check_ext_version(ext_hdr, tab_id)
     tab = _seen(tab_id, client_id, url)
     if tab is None:
         return {"error": "нужен tab_id"}

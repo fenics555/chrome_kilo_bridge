@@ -31,6 +31,31 @@ def ext_build(base=None):
     return h.hexdigest()[:12]
 
 
+def sync_manifest_version(base=None):
+    """V2 (ТЗ 31.12.2026): manifest.json version := VERSION. Атомарно: tmp -> os.replace,
+    UTF-8 без BOM; manifest.json остаётся в TRACKED. Идемпотентно: без расхождений — не пишем."""
+    base = Path(base) if base else ROOT
+    try:
+        version = (base / "VERSION").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):  # noqa: BLE001
+        return "unknown"
+    man = base / "extension" / "manifest.json"
+    try:
+        raw = man.read_text(encoding="utf-8")
+        old = str(json.loads(raw).get("version") or "")
+    except (OSError, UnicodeError, ValueError):  # noqa: BLE001
+        return version
+    if old == version:
+        return version
+    new = raw.replace('"version": "%s"' % old, '"version": "%s"' % version, 1)
+    if new == raw:
+        return version
+    tmp = man.parent / (man.name + ".tmp")
+    tmp.write_text(new, encoding="utf-8")
+    os.replace(tmp, man)
+    return version
+
+
 def git_field(args, base=None):
     try:
         p = subprocess.run(["git"] + list(args), cwd=str(base or ROOT),
@@ -77,10 +102,11 @@ def write_build(obj, base=None):
 
 
 def main(argv=None):
+    ext_ver = sync_manifest_version()
     obj = build_object()
     out = write_build(obj)
-    print("build.json: version=%s ext_build=%s git=%s dirty=%s files=%d -> %s"
-          % (obj["version"], obj["ext_build"], obj["git_commit"][:7] or "unknown",
+    print("build.json: version=%s ext_version=%s ext_build=%s git=%s dirty=%s files=%d -> %s"
+          % (obj["version"], ext_ver, obj["ext_build"], obj["git_commit"][:7] or "unknown",
              str(obj["git_dirty"]).lower(), len(obj["files"]), out))
     return 0
 

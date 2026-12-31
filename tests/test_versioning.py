@@ -62,6 +62,22 @@ def test_build_drift_detected():
         assert f["expected"] != f["actual"], f
 
 
+def test_manifest_version_synced_to_version():
+    """V2: build.py синхронизирует manifest.json version с VERSION; файл остаётся хэшируемым."""
+    base = make_fixture()
+    man = base / "extension" / "manifest.json"
+    man.write_text('{\n  "manifest_version": 3,\n  "version": "0.0.0-drift"\n}\n', encoding="utf-8")
+    assert buildgen.sync_manifest_version(base) == "2.0.0"
+    raw = man.read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf"), "manifest.json без BOM"
+    assert json.loads(raw.decode("utf-8")).get("version") == "2.0.0", raw
+    before = raw
+    assert buildgen.sync_manifest_version(base) == "2.0.0"  # идемпотентно: повторная запись не нужна
+    assert man.read_bytes() == before
+    obj = buildgen.build_object(base=base)
+    assert obj["files"].get("extension/manifest.json") == hashlib.sha256(before).hexdigest(), obj["files"]
+
+
 def test_version_command_dry():
     v = bridge_core.cmd_version()
     assert v.get("cmd") == "version" and v.get("bridge_version") == "2.0.0", v
@@ -75,6 +91,7 @@ def test_version_command_dry():
 
 if __name__ == "__main__":
     for fn in [test_build_idempotent_except_timestamp, test_build_json_sha_matches_files,
-               test_build_drift_detected, test_version_command_dry]:
+               test_build_drift_detected, test_manifest_version_synced_to_version,
+               test_version_command_dry]:
         fn()
         print("ok", fn.__name__)
