@@ -247,7 +247,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 task = ext_transport.poll((q.get("client_id") or [""])[0], (q.get("tab_id") or [""])[0],
                                           int((q.get("wait") or [20])[0]), (q.get("op") or [None])[0],
-                                          (q.get("url") or [""])[0])
+                                          (q.get("url") or [""])[0], self.headers.get("X-Ext-Version"))
                 eb = compute_ext_build()
                 hdr = {"X-Ext-Build": eb}
                 if task is None:
