@@ -222,12 +222,31 @@ def main():
     bridge_core.JOURNAL_PATH = SANDBOX / "journal" / "sent.jsonl"
     bridge_core.LOG_PATH = SANDBOX / "logs" / "bridge.jsonl"
     cfg = dict(bridge_core.DEFAULT_CONFIG)
-    cfg.update({"cdp_port": MOCK_PORT, "ui_port": HTTP_PORT, "kilo_db": str(FIXTURE_DB), "dry_run": True})
+    cfg.update({"cdp_port": MOCK_PORT, "ui_port": HTTP_PORT, "kilo_db": str(FIXTURE_DB), "dry_run": True,
+                # T1: гейт B1 в ws-моде не видит mock-вкладку (cmd_tab_list — ext-only,
+                # bridge_core.py:817-819), поэтому обход песочницей требует false в config И policy
+                # (bridge_core.py:1272). Значения песочницы, логика гейтов не тронута.
+                "require_target_domain": False})
     bridge_core.CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    # T1 (31.12.2026): изоляция smoke — sandbox-копия policy (B1-гейт не трогать):
+    # target_domain в песочнице = URL мока (chat.qwen.ai), живой policy.yaml не читается для сравнения.
+    pol_live = (ROOT / "policy.yaml").read_text(encoding="utf-8")
+    # T1: песочница сравнивает mock URL (chat.qwen.ai) с sandbox-копией policy; живой policy не тронут.
+    pol_sandbox = re.sub(r"(?m)^target_domain:.*$", "target_domain: chat.qwen.ai",
+                         re.sub(r"(?m)^require_target_domain:.*$", "require_target_domain: false", pol_live))
+    bridge_core.POLICY_PATH = SANDBOX / "policy.yaml"
+    bridge_core.POLICY_PATH.write_text(pol_sandbox, encoding="utf-8")
+    (SANDBOX / "logs").mkdir(parents=True, exist_ok=True)
     CLIDIR.mkdir(parents=True, exist_ok=True)
     for name in ("bridge_core.py", "bridge_cli.py", "bridge_client.py", "kilo_bridge.py", "cdp_chrome.py"):
         shutil.copy(ROOT / name, CLIDIR / name)
     CLIDIR.joinpath("config.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    # T1: CLI-подпроцесс резолвит tool.json/policy.yaml от своего ROOT (CLIDIR) — тоже sandbox;
+    # иначе paths.logs в CLI status уходит за smoke_sandbox (RLOG_DIR фикстуры).
+    manifest = json.loads((ROOT / "tool.json").read_text(encoding="utf-8-sig"))
+    manifest["outputs"] = {"log": str(SANDBOX / "logs" / "outputs.log")}
+    CLIDIR.joinpath("tool.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    CLIDIR.joinpath("policy.yaml").write_text(pol_sandbox, encoding="utf-8")
 
     mock = subprocess.Popen([sys.executable, "-X", "utf-8", str(ROOT / "tests" / "mock_cdp.py")],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
