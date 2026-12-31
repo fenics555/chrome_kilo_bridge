@@ -55,13 +55,11 @@ def compute_ext_build():
     try:
         for f in sorted(folder.iterdir()):
             if f.is_file():
-                h.update(str(f.name).encode("utf-8"))
-                h.update(b"\x00")
                 h.update(f.read_bytes())
     except Exception as exc:  # noqa: BLE001
         bridge_core.soft_log("error", f"ext_build: {exc}")
         return EXT_BUILD or ""
-    val = h.hexdigest()
+    val = h.hexdigest()[:12]
     if val != EXT_BUILD:
         bridge_core.soft_log("ext_build", f"ext_build={val[:12]} prev={(EXT_BUILD or '-')[:12]}")
         EXT_BUILD = val

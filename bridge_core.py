@@ -1,11 +1,14 @@
 # chrome_kilo_bridge — ЯДРО моста (Закон №7), V1. Никакой логики мостов: только движок + плагины E2/E3.
-import hashlib, json, os, re, sqlite3, sys
+import hashlib, json, os, re, sqlite3, subprocess, sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "V1"
 TOOL_ID = "chrome_kilo_bridge"
 ROOT = Path(__file__).resolve().parent
+VERSION_PATH = ROOT / "VERSION"
+BUILD_PATH = ROOT / "build.json"
+BUILD_TRACKED = ("bridge_core.py", "ext_transport.py",
+                 "extension/background.js", "extension/content.js", "extension/manifest.json")
 CONFIG_PATH = ROOT / "config.json"
 STATE_PATH = ROOT / "state.json"
 JOURNAL_PATH = ROOT / "journal" / "sent.jsonl"
@@ -23,7 +26,88 @@ HOME_FIELD_SET = ("ts", "layer", "level", "program", "event", "msg",
 ERR_KINDS = {"NET_TIMEOUT", "DB_SQL", "AUTH_PERM", "CONTRACT", "PARSE_IO",
              "RUNTIME", "OK"}
 CHAT_STATE_MAP = {"ready": "pass", "generating": "warn", "quota_exceeded": "warn",
-                  "captcha_or_login": "fail", "network_error": "fail"}
+                   "captcha_or_login": "fail", "network_error": "fail"}
+
+def bridge_version():
+    try:
+        return VERSION_PATH.read_text(encoding="utf-8").strip() or "unknown"
+    except (OSError, UnicodeError):  # noqa: BLE001
+        return "unknown"
+
+
+def ext_version():
+    try:
+        man = json.loads((ROOT / "extension" / "manifest.json").read_text(encoding="utf-8-sig"))
+        return str(man.get("version") or "").strip() or "unknown"
+    except (OSError, ValueError):  # noqa: BLE001
+        return "unknown"
+
+
+def build_info(base=None):
+    """build.json — манифест сборки; нет файла — вычисление на лету (та же схема, что build.py)."""
+    base = Path(base) if base else ROOT
+    try:
+        info = json.loads((base / "build.json").read_text(encoding="utf-8"))
+        if isinstance(info, dict):
+            return info
+    except (OSError, ValueError):  # noqa: BLE001
+        pass
+    h = hashlib.sha256()
+    ext_dir = base / "extension"
+    try:
+        for f in sorted(ext_dir.iterdir()):
+            if f.is_file():
+                h.update(f.read_bytes())
+    except OSError:  # noqa: BLE001
+        pass
+    files = {}
+    for rel in BUILD_TRACKED:
+        try:
+            files[rel] = hashlib.sha256((base / rel).read_bytes()).hexdigest()
+        except OSError:
+            files[rel] = ""
+
+    def gitf(args):
+        try:
+            p = subprocess.run(["git"] + args, cwd=str(base), capture_output=True, timeout=10)
+            if p.returncode == 0:
+                return p.stdout.decode("utf-8", "replace").strip()
+        except Exception:  # noqa: BLE001
+            pass
+        return ""
+
+    return {"version": bridge_version(), "files": files, "ext_build": h.hexdigest()[:12],
+            "git_commit": gitf(["rev-parse", "HEAD"]) or "unknown",
+            "git_branch": gitf(["branch", "--show-current"]) or "unknown",
+            "git_dirty": bool(gitf(["status", "--porcelain"])),
+            "build": ""}
+
+
+def check_build_drift(base=None):
+    """Сверка sha256 tracked-файлов с build.json; расхождение -> WARN BUILD_DRIFT (свежая фактура)."""
+    base = Path(base) if base else ROOT
+    try:
+        info = json.loads((base / "build.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # noqa: BLE001
+        return []
+    if not isinstance(info, dict):
+        return []
+    recorded = info.get("files") or {}
+    findings = []
+    for rel in BUILD_TRACKED:
+        expected = str(recorded.get(rel) or "")
+        if not expected:
+            continue
+        try:
+            actual = hashlib.sha256((base / rel).read_bytes()).hexdigest()
+        except OSError:
+            continue
+        if actual != expected:
+            findings.append({"file": rel, "expected": expected, "actual": actual})
+            soft_log("BUILD_DRIFT", "file=%s expected=%s actual=%s"
+                     % (rel, expected[:12], actual[:12]), layer="SYS", level="WARN")
+    return findings
+
 
 ATTACH_TEXT_SPLIT_BYTES = 50 * 1024
 ATTACH_MAX_FILE_BYTES = 50 * 1024 * 1024
@@ -104,7 +188,7 @@ BRIDGE_SIGNATURE = "[BRIDGE:]"
 QUESTION_RE = re.compile(r"(готов|подтвердите|нужно решение|вопрос|ready to implement\?|\?\s*$)", re.I)
 COMMANDS = ["status", "send", "read", "send_file", "send_files", "send_attach_wait", "pause", "resume", "report", "journal",
             "config", "daemon", "tabs", "tab_select", "launch", "tab_open", "policy", "ext_result", "chip_remove", "exec",
-            "tab_list", "tab_switch", "navigate", "schema", "ping", "health"]
+            "tab_list", "tab_switch", "navigate", "schema", "ping", "health", "version", "build_info"]
 EXEC_ACTIONS = ["query", "wait", "watch", "click", "hover", "key", "activate"]
 
 
@@ -506,8 +590,8 @@ def log_level(op):
     return LOG_LEVELS.get(str(op).lower(), "INFO")
 
 
-def soft_log(op, detail="", layer="BRIDGE", trace_id=None, idem_key=None):
-    level = log_level(op)
+def soft_log(op, detail="", layer="BRIDGE", trace_id=None, idem_key=None, level=None):
+    level = str(level or log_level(op)).upper()
     rlog(op, detail, level, layer, trace_id, idem_key)
     home_log = None
     try:
@@ -565,8 +649,13 @@ def health_object():
     ]
     sts = [c["status"] for c in checks]
     status = "fail" if "fail" in sts else ("warn" if "warn" in sts else "pass")
-    out = {"status": status, "version": VERSION, "releaseId": RUN_ID,
-           "serviceId": TOOL_ID, "checks": checks}
+    bi = build_info()
+    out = {"status": status, "version": bridge_version(),
+           "releaseId": bi.get("ext_build") or RUN_ID,
+           "serviceId": TOOL_ID, "checks": checks,
+           "bridge_version": bridge_version(), "ext_version": ext_version(),
+           "ext_build": bi.get("ext_build") or "", "build": bi.get("build") or "",
+           "git_commit": bi.get("git_commit") or "unknown", "git_dirty": bool(bi.get("git_dirty"))}
     if status != "pass":
         bad = [c for c in checks if c["status"] != "pass"]
         out["output"] = "; ".join("%s=%s" % (c["componentId"], c.get("observedValue")) for c in bad)
@@ -578,7 +667,7 @@ def cmd_health(**kw):
 
 
 def cmd_ping(**kw):
-    return {"cmd": "ping", "ok": True, "tool": TOOL_ID, "version": VERSION}
+    return {"cmd": "ping", "ok": True, "tool": TOOL_ID, "version": bridge_version()}
 
 
 def cmd_schema(**kw):
@@ -591,10 +680,17 @@ def cmd_status(**kw):
     st = get_state()
     cfg = load_config()
     mw = measure_window()
+    bi = build_info()
     return {
         "cmd": "status",
         "tool": TOOL_ID,
-        "version": VERSION,
+        "version": bridge_version(),
+        "bridge_version": bridge_version(),
+        "ext_version": ext_version(),
+        "ext_build": bi.get("ext_build") or "",
+        "build": bi.get("build") or "",
+        "git_commit": bi.get("git_commit") or "unknown",
+        "git_dirty": bool(bi.get("git_dirty")),
         "paused": st["paused"],
         "pause_reason": st["pause_reason"],
         "window_pct": mw.get("pct"),
@@ -1100,6 +1196,18 @@ def cmd_exec(action="", selector="", key="", timeout_ms=3000, intercept_chooser=
     return t("exec", args=args, tab=get_state().get("selected_tab"), timeout=wait_s)
 
 
+def cmd_version(**kw):
+    bi = build_info()
+    return {"cmd": "version", "tool": TOOL_ID,
+            "bridge_version": bridge_version(), "ext_version": ext_version(),
+            "ext_build": bi.get("ext_build") or "", "build": bi.get("build") or "",
+            "git_commit": bi.get("git_commit") or "unknown", "git_dirty": bool(bi.get("git_dirty"))}
+
+
+def cmd_build_info(**kw):
+    return {"cmd": "build_info", **build_info()}
+
+
 HANDLERS = {"status": cmd_status, "report": cmd_report, "pause": cmd_pause, "resume": cmd_resume,
             "journal": cmd_journal, "config": cmd_config, "daemon": cmd_daemon,
             "tabs": cmd_tabs, "tab_select": cmd_tab_select, "launch": cmd_launch,
@@ -1107,7 +1215,8 @@ HANDLERS = {"status": cmd_status, "report": cmd_report, "pause": cmd_pause, "res
             "send_attach_wait": cmd_send_attach_wait,
             "policy": cmd_policy, "ext_result": cmd_ext_result, "chip_remove": cmd_chip_remove,
             "exec": cmd_exec, "tab_list": cmd_tab_list, "tab_switch": cmd_tab_switch, "navigate": cmd_navigate,
-            "schema": cmd_schema, "ping": cmd_ping, "health": cmd_health}
+            "schema": cmd_schema, "ping": cmd_ping, "health": cmd_health,
+            "version": cmd_version, "build_info": cmd_build_info}
 
 
 def _tabs_unwrap(res):
@@ -1202,6 +1311,20 @@ def main(argv=None):
     sys.stdout.buffer.write(json.dumps(res, ensure_ascii=False).encode("utf-8") + b"\n")
     return 0 if "error" not in res else 1
 
+
+def log_build_loaded():
+    bi = build_info()
+    soft_log("BUILD_LOADED", "version=%s ext_build=%s git=%s dirty=%s"
+             % (bi.get("version") or "unknown", bi.get("ext_build") or "unknown",
+                bi.get("git_commit") or "unknown", str(bool(bi.get("git_dirty"))).lower()),
+             layer="SYS", level="ACTION")
+    return check_build_drift()
+
+
+try:  # старт/импорт: BUILD_LOADED + сверка sha (BUILD_DRIFT при расхождении)
+    log_build_loaded()
+except Exception:  # noqa: BLE001
+    pass
 
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -1,0 +1,82 @@
+# chrome_kilo_bridge — генератор build.json (V1 версионность моста, ТЗ 31.12.2026).
+# Детерминированно: повторный запуск даёт идентичный build.json, кроме поля build (UTC timestamp).
+import hashlib, json, os, subprocess, sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+VERSION_PATH = ROOT / "VERSION"
+BUILD_PATH = ROOT / "build.json"
+TRACKED = ["bridge_core.py", "ext_transport.py",
+           "extension/background.js", "extension/content.js", "extension/manifest.json"]
+
+
+def sha_file(path):
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:  # noqa: BLE001
+        return ""
+
+
+def ext_build(base=None):
+    """SHA-256 concatenation содержимого extension/* (sorted by name) — первые 12 hex."""
+    folder = (Path(base) if base else ROOT) / "extension"
+    h = hashlib.sha256()
+    try:
+        for f in sorted(folder.iterdir()):
+            if f.is_file():
+                h.update(f.read_bytes())
+    except OSError:  # noqa: BLE001
+        return ""
+    return h.hexdigest()[:12]
+
+
+def git_field(args, base=None):
+    try:
+        p = subprocess.run(["git"] + list(args), cwd=str(base or ROOT),
+                           capture_output=True, timeout=10)
+        if p.returncode == 0:
+            return p.stdout.decode("utf-8", "replace").strip()
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def build_object(base=None, timestamp=None):
+    base = Path(base) if base else ROOT
+    try:
+        version = (base / "VERSION").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):  # noqa: BLE001
+        version = "unknown"
+    files = {rel: sha_file(base / rel) for rel in TRACKED}
+    return {
+        "version": version or "unknown",
+        "files": files,
+        "ext_build": ext_build(base),
+        "git_commit": git_field(["rev-parse", "HEAD"], base) or "unknown",
+        "git_branch": git_field(["branch", "--show-current"], base) or "unknown",
+        "git_dirty": bool(git_field(["status", "--porcelain"], base)),
+        "build": timestamp or datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def write_build(obj, base=None):
+    """Атомарно: tmp -> os.replace; UTF-8 без BOM, ensure_ascii=False."""
+    base = Path(base) if base else ROOT
+    tmp = base / (BUILD_PATH.name + ".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, base / BUILD_PATH.name)
+    return base / BUILD_PATH.name
+
+
+def main(argv=None):
+    obj = build_object()
+    out = write_build(obj)
+    print("build.json: version=%s ext_build=%s git=%s dirty=%s files=%d -> %s"
+          % (obj["version"], obj["ext_build"], obj["git_commit"][:7] or "unknown",
+             str(obj["git_dirty"]).lower(), len(obj["files"]), out))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

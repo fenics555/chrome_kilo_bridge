@@ -1,0 +1,15 @@
+{
+  "version": "2.0.0",
+  "files": {
+    "bridge_core.py": "97ca15d42201b584bfc8684712d00c7f7eba37b7d9c540724301bf0603d034bc",
+    "ext_transport.py": "44ed8b7a23144753ae3c9bf3d775e4a2118a51c323122318b53e801afaafd943",
+    "extension/background.js": "e609a5a84fd89b8cfecc8b89b4079992c27e8f2a484f1961316c8c5da8c8094f",
+    "extension/content.js": "29b2b12f9d9ae9b05c3a4641b685eb8f090b496669e7263af4d40a06348ee506",
+    "extension/manifest.json": "1e38759e79b6224d6ed35f4ca35fecaf49d908c6a824998aab873ee6067df69e"
+  },
+  "ext_build": "866a8797cc1e",
+  "git_commit": "b2c374286a398ccad8e262094244d7a3a38c275d",
+  "git_branch": "main",
+  "git_dirty": true,
+  "build": "2026-12-31T14:39:14.769692+00:00"
+}
