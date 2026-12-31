@@ -180,6 +180,7 @@ DEFAULT_STATE = {
     "pause_reason": "",
     "last_seen_step_finish": None,
     "last_sent_hash": None,
+    "last_answer_sha": None,
     "selected_tab": None,
 }
 if __name__ == "__main__":
@@ -517,6 +518,23 @@ def advisor_envelope(text, source="browser", ts=None):
 
 def is_echo(text):
     return BRIDGE_SIGNATURE in (text or "")
+
+
+def verify_answer(ans_text, sent_sha, prev_answer_sha):
+    """C2 (пакет 31.12.2026): ответ засчитан только если sha(answer) != sha(последнего ответа
+    ассистента до send (prev_answer_sha)) и != sha(sent) и не эхо. Иначе ANSWER_NOT_VERIFIED."""
+    if not ans_text:
+        return False
+    h = sha(ans_text)
+    return h != (prev_answer_sha or "") and h != sent_sha and not is_echo(ans_text)
+
+
+def record_answer_sha(text):
+    """sha последнего ответа ассистента (до следующего send) — опора для C2."""
+    st = get_state()
+    st["last_answer_sha"] = sha(text)
+    save_state(st)
+    return st["last_answer_sha"]
 
 
 def strip_advisor_envelope(text):
@@ -1113,6 +1131,7 @@ def cmd_send_attach_wait(paths=None, text="", timeout=None, **kw):
     files, split, err = _attach_validate(list(paths or []))
     if err:
         return err
+    prev_answer_sha = get_state().get("last_answer_sha")
     res = _send_with_adaptation(files, text or ATTACH_TEXT, split=split, **kw)
     if not isinstance(res, dict):
         return {"cmd": "send_attach_wait", "error": "ATTACH_RESULT_BAD", "detail": str(res)[:150]}
@@ -1144,7 +1163,7 @@ def cmd_send_attach_wait(paths=None, text="", timeout=None, **kw):
                 "detail": "РЎРѓРЎвЂљРЎР‚Р С‘Р СР С‘Р Р…Р С– Р Р…Р Вµ Р Т‘Р С•Р В¶Р Т‘Р В°Р В»РЎРѓРЎРЏ / Р С•РЎвЂљР Р†Р ВµРЎвЂљР В° Р Р…Р ВµРЎвЂљ", "attach": res, "answer": answer}
     ans_text = _transcript_text(answer)
     sent_sha = res.get("sha256") or sha(str(text or ATTACH_TEXT))
-    verified = bool(ans_text) and sha(ans_text) != sent_sha and not is_echo(ans_text)
+    verified = verify_answer(ans_text, sent_sha, prev_answer_sha)
     if not verified:
         return {"cmd": "send_attach_wait", "error": "ANSWER_NOT_VERIFIED",
                 "detail": "Р Р…Р С•Р Р†РЎвЂ№Р в„– Р С•РЎвЂљР Р†Р ВµРЎвЂљ Р Р…Р Вµ Р С—Р С•Р Т‘РЎвЂљР Р†Р ВµРЎР‚Р В¶Р Т‘РЎвЂР Р…: Р С—РЎС“РЎРѓРЎвЂљР С•/РЎРЊРЎвЂ¦Р С•/РЎРѓР С•Р Р†Р С—Р В°Р Т‘Р В°Р ВµРЎвЂљ РЎРѓ Р С•РЎвЂљР С—РЎР‚Р В°Р Р†Р В»Р ВµР Р…Р Р…РЎвЂ№Р С",

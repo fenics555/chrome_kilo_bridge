@@ -24,6 +24,11 @@ EXT_DEADLINE = 28.0
 ATTACH_DEADLINE = 36.0
 LEASE_TTL = 32.0
 ATTACH_LEASE_TTL = 40.0
+# C1 (пакет 31.12.2026): отдельный lease/deadline для read (долгая генерация >28 с);
+# короткие задачи keep EXT_DEADLINE=28/LEASE_TTL=32.
+READ_LEASE_TTL = 120.0
+READ_TIMEOUT = 30.0
+READ_STABILIZE_INTERVAL = 0.6
 
 TASKS = {}
 PENDING = {}
@@ -133,7 +138,8 @@ def enqueue(cmd, tab_id, payload=None, timeout=DEFAULT_TIMEOUT):
             else:
                 return {"cmd": cmd, "error": "DUPLICATE_SEND", "detail": f"pending task {prev} on tab {tab}"}
         task = {"task_id": str(uuid.uuid4()), "state": "pending", "tab_id": tab,
-                "lease_deadline": time.monotonic() + (ATTACH_LEASE_TTL if cmd == "attach_file" else LEASE_TTL),
+                "lease_deadline": time.monotonic() + (ATTACH_LEASE_TTL if cmd == "attach_file"
+                                                       else (READ_LEASE_TTL if cmd == "read" else LEASE_TTL)),
                 "payload": {"cmd": cmd, **(payload or {})}}
         TASKS[task["task_id"]] = task
         PENDING[tab] = task["task_id"]
@@ -146,7 +152,7 @@ def enqueue(cmd, tab_id, payload=None, timeout=DEFAULT_TIMEOUT):
         entry["sha"] = digest
     bridge_core.journal_append(entry)
     op = "ext_attach" if cmd == "attach_file" else "ext_result"
-    lim = ATTACH_DEADLINE if cmd == "attach_file" else EXT_DEADLINE
+    lim = ATTACH_DEADLINE if cmd == "attach_file" else (READ_TIMEOUT if cmd == "read" else EXT_DEADLINE)
     wait_s = min(float(timeout), lim) if timeout else lim
     if not ev.wait(wait_s):
         bridge_core.soft_log(op, f"task_failed:ext_timeout task={task['task_id']}")
@@ -182,8 +188,32 @@ def check_ext_version(hdr, tab=None):
     return {"hdr": hdr, "expected": expected}
 
 
+def _poll_decision(task, op):
+    """A4 (пакет 31.12.2026): повторный poll на inflight без op=resume -> STALE_TASK
+    (повторная доставка задачи запрещена); op=resume -> stale_after_reload + execute:false.
+    C1: poll/heartbeat на inflight read продлевает read-дедлайн (READ_LEASE_TTL)."""
+    if task["state"] == "stale_after_reload":
+        if op == "resume":
+            task["execute"] = False
+            return task
+        return {"error": "STALE_TASK", "task_id": task["task_id"]}
+    if task["state"] == "inflight":
+        if (task.get("payload") or {}).get("cmd") == "read":
+            task["lease_deadline"] = max(float(task.get("lease_deadline") or 0.0),
+                                         time.monotonic() + READ_LEASE_TTL)
+        if op == "resume":
+            task["state"] = "stale_after_reload"
+            task["execute"] = False
+            return task
+        return {"error": "STALE_TASK", "task_id": task["task_id"]}
+    if task["state"] == "pending":
+        task["state"] = "inflight"
+    return task
+
+
 def poll(client_id, tab_id, wait=MAX_WAIT, op=None, url=None, ext_hdr=None):
-    """Расширение->пульт: long-poll. None -> 204. Идемпотентность: та же pending-задача."""
+    """Расширение->пульт: long-poll. None -> 204. Идемпотентность: та же pending-задача;
+    inflight без resume не доставляется снова (A4 -> STALE_TASK/409 на пульте)."""
     global POLLS_ACTIVE
     prune_seen()
     check_ext_version(ext_hdr, tab_id)
@@ -206,16 +236,12 @@ def poll(client_id, tab_id, wait=MAX_WAIT, op=None, url=None, ext_hdr=None):
                     PENDING.pop(tab, None)
                     bridge_core.soft_log("ext_poll", f"lease_expired task={task['task_id']} tab={tab}")
                     return {"error": "LEASE_EXPIRED", "task_id": task["task_id"]}
-                if task["state"] == "stale_after_reload":
-                    if op == "resume":
-                        return task
-                    return {"error": "STALE_TASK", "task_id": task["task_id"]}
-                if op == "resume" and task["state"] == "inflight":
-                    task["state"] = "stale_after_reload"
-                elif task["state"] == "pending":
-                    task["state"] = "inflight"
+                out = _poll_decision(task, op)
+                if isinstance(out, dict) and out.get("error"):
+                    bridge_core.soft_log("ext_poll", f"STALE_TASK task={task['task_id']} tab={tab} op={op or '-'}")
+                    return out
                 TAB_EVENTS.pop(tab, None)
-                return task
+                return out
             ev = TAB_EVENTS.setdefault(tab, threading.Event())
         if not ev.wait(w):
             bridge_core.soft_log("ext_poll", f"204 tab={tab} wait={w}")
@@ -231,11 +257,13 @@ def poll(client_id, tab_id, wait=MAX_WAIT, op=None, url=None, ext_hdr=None):
                 PENDING.pop(tab, None)
                 bridge_core.soft_log("ext_poll", f"lease_expired task={task['task_id']} tab={tab}")
                 return {"error": "LEASE_EXPIRED", "task_id": task["task_id"]}
-            if task["state"] == "pending":
-                task["state"] = "inflight"
+            out = _poll_decision(task, op)
+            if isinstance(out, dict) and out.get("error"):
+                bridge_core.soft_log("ext_poll", f"STALE_TASK task={task['task_id']} tab={tab} op={op or '-'}")
+                return out
             TAB_EVENTS.pop(tab, None)
             bridge_core.soft_log("ext_poll", f"task={task['task_id']} tab={tab}")
-            return task
+            return out
     finally:
         with _LOCK:
             POLLS_ACTIVE -= 1
@@ -303,8 +331,48 @@ def ext_transport(cmd, **kw):
                                             "paths": [f["path"] for f in files]}, kw.get("timeout"))
     if cmd == "chip_remove":
         return enqueue(cmd, kw.get("tab"), {"name": kw.get("name")}, kw.get("timeout"))
+    if cmd == "read":
+        return read_stabilized(kw.get("tab"), kw.get("timeout"), kw.get("payload") or {})
     payload = {k: v for k, v in kw.items() if k not in ("tab", "timeout", "config", "capability")}
     return enqueue(cmd, kw.get("tab"), payload, kw.get("timeout") or DEFAULT_TIMEOUT)
+
+
+def read_stabilized(tab, timeout=None, payload=None, interval=READ_STABILIZE_INTERVAL):
+    """C3 (пакет 31.12.2026): read опрашивается до стабилизации — 2 одинаковых sha подряд
+    или явный стоп-маркер payload['stabilized']. Отдельный таймаут на генерацию (READ_TIMEOUT).
+    Без стабилизации — явная ошибка READ_NOT_STABILIZED, а не последний снимок молча."""
+    limit = min(float(timeout or READ_TIMEOUT), READ_TIMEOUT)
+    interval = max(0.1, float(interval))
+    deadline = time.monotonic() + limit
+    prev = None
+    last = None
+    last_snap = ""
+    while time.monotonic() < deadline:
+        res = enqueue("read", tab, payload, timeout=min(deadline - time.monotonic(), limit))
+        last = res
+        err = res.get("error") if isinstance(res, dict) else None
+        if err == "EXT_TIMEOUT":
+            if time.monotonic() < deadline:
+                time.sleep(min(interval, deadline - time.monotonic()))
+                continue
+            break
+        if err:
+            return res
+        pay = (res.get("result") or {}).get("payload") or {}
+        raw = str(pay.get("raw") or pay.get("text") or "")
+        if not raw:
+            continue
+        last_snap = raw
+        h = bridge_core.sha(raw)
+        bridge_core.record_answer_sha(raw)
+        if pay.get("stabilized") is True or prev == h:
+            return {**res, "stabilized": True, "answer_sha256": h}
+        prev = h
+        if time.monotonic() < deadline:
+            time.sleep(min(interval, deadline - time.monotonic()))
+    return {**(last or {}), "stabilized": False, "error": "READ_NOT_STABILIZED",
+            "code": 1005, "detail": "read не стабилизировался: нет двух одинаковых sha подряд и нет стоп-маркера",
+            "timeout": limit, "last_seen": last_snap[:160]}
 
 
 def stale_on_resume(tab_id):

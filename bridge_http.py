@@ -258,7 +258,8 @@ class Handler(BaseHTTPRequestHandler):
                         self.send_header("X-KB-Backoff", "60")
                     self.end_headers()
                 elif isinstance(task, dict) and "error" in task:
-                    self._json({"ok": False, "error": task["error"], "ext_build": eb}, 400, headers=hdr)
+                    code = 409 if task["error"] == "STALE_TASK" else 400
+                    self._json({"ok": False, "error": task["error"], "ext_build": eb}, code, headers=hdr)
                 else:
                     self._json({"ok": True, "task": task,
                                 "target_domain": bridge_core.target_domain(), "ext_build": eb},
