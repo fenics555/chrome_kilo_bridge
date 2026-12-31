@@ -15,6 +15,16 @@ OWNER_TOKEN_PATH = ROOT / "owner_token.txt"
 OWNER_TOKEN_ENV = "BRIDGE_OWNER_TOKEN"
 HOME_LOG_DIR = r"D:\AI\tools\agent"
 
+MANIFEST_PATH = ROOT / "tool.json"
+RLOG_DIR = ROOT.parent.parent / "tmp" / "log" / TOOL_ID
+RUN_ID = hashlib.sha256(str(os.getpid()).encode("utf-8")).hexdigest()[:12]
+HOME_FIELD_SET = ("ts", "layer", "level", "program", "event", "msg",
+                  "err_kind", "run_id", "pid", "host")
+ERR_KINDS = {"NET_TIMEOUT", "DB_SQL", "AUTH_PERM", "CONTRACT", "PARSE_IO",
+             "RUNTIME", "OK"}
+CHAT_STATE_MAP = {"ready": "pass", "generating": "warn", "quota_exceeded": "warn",
+                  "captcha_or_login": "fail", "network_error": "fail"}
+
 ATTACH_TEXT_SPLIT_BYTES = 50 * 1024
 ATTACH_MAX_FILE_BYTES = 50 * 1024 * 1024
 ATTACH_MAX_FILES = 20
@@ -94,7 +104,7 @@ BRIDGE_SIGNATURE = "[BRIDGE:]"
 QUESTION_RE = re.compile(r"(готов|подтвердите|нужно решение|вопрос|ready to implement\?|\?\s*$)", re.I)
 COMMANDS = ["status", "send", "read", "send_file", "send_files", "send_attach_wait", "pause", "resume", "report", "journal",
             "config", "daemon", "tabs", "tab_select", "launch", "tab_open", "policy", "ext_result", "chip_remove", "exec",
-            "tab_list", "tab_switch", "navigate"]
+            "tab_list", "tab_switch", "navigate", "schema", "ping", "health"]
 EXEC_ACTIONS = ["query", "wait", "watch", "click", "hover", "key", "activate"]
 
 
@@ -114,7 +124,7 @@ def load_config():
 
 
 def _parse_simple_yaml(text):
-    """Минимальный stdlib-парсер плоского YAML (key: scalar | key: список '- item')."""
+    """Р СљР С‘Р Р…Р С‘Р СР В°Р В»РЎРЉР Р…РЎвЂ№Р в„– stdlib-Р С—Р В°РЎР‚РЎРѓР ВµРЎР‚ Р С—Р В»Р С•РЎРѓР С”Р С•Р С–Р С• YAML (key: scalar | key: РЎРѓР С—Р С‘РЎРѓР С•Р С” '- item')."""
     data, cur_list = {}, None
     for raw in (text or "").splitlines():
         line = raw.split(" #")[0].rstrip() if " #" in raw else raw.rstrip()
@@ -141,7 +151,7 @@ def _parse_simple_yaml(text):
 
 
 def load_policy():
-    """Fail-closed: нет/битый policy.yaml -> встроенный DEFAULT_POLICY (не падать, не разрешать всё)."""
+    """Fail-closed: Р Р…Р ВµРЎвЂљ/Р В±Р С‘РЎвЂљРЎвЂ№Р в„– policy.yaml -> Р Р†РЎРѓРЎвЂљРЎР‚Р С•Р ВµР Р…Р Р…РЎвЂ№Р в„– DEFAULT_POLICY (Р Р…Р Вµ Р С—Р В°Р Т‘Р В°РЎвЂљРЎРЉ, Р Р…Р Вµ РЎР‚Р В°Р В·РЎР‚Р ВµРЎв‚¬Р В°РЎвЂљРЎРЉ Р Р†РЎРѓРЎвЂ)."""
     fallback = {"deny_capabilities": list(DEFAULT_POLICY["deny_capabilities"]),
                 "require_owner_token": DEFAULT_POLICY["require_owner_token"]}
     try:
@@ -152,7 +162,9 @@ def load_policy():
         if not isinstance(deny, list) or not deny:
             return fallback, "default_invalid"
         return {"deny_capabilities": [str(x) for x in deny],
-                "require_owner_token": bool(parsed.get("require_owner_token", True))}, "loaded"
+                "require_owner_token": bool(parsed.get("require_owner_token", True)),
+                "target_domain": str(parsed.get("target_domain") or "").strip(),
+                "require_target_domain": bool(parsed.get("require_target_domain", True))}, "loaded"
     except Exception:  # noqa: BLE001
         return fallback, "default_broken"
 
@@ -179,7 +191,7 @@ def policy_status():
 
 
 def check_policy(capability, owner_token=None, source="bridge"):
-    """Вердикт по полномочию. Deny-капабилити снимается только валидным внешним owner_token."""
+    """Р вЂ™Р ВµРЎР‚Р Т‘Р С‘Р С”РЎвЂљ Р С—Р С• Р С—Р С•Р В»Р Р…Р С•Р СР С•РЎвЂЎР С‘РЎР‹. Deny-Р С”Р В°Р С—Р В°Р В±Р С‘Р В»Р С‘РЎвЂљР С‘ РЎРѓР Р…Р С‘Р СР В°Р ВµРЎвЂљРЎРѓРЎРЏ РЎвЂљР С•Р В»РЎРЉР С”Р С• Р Р†Р В°Р В»Р С‘Р Т‘Р Р…РЎвЂ№Р С Р Р†Р Р…Р ВµРЎв‚¬Р Р…Р С‘Р С owner_token."""
     pol, src = load_policy()
     cap = str(capability or "").strip()
     if not cap:
@@ -204,6 +216,101 @@ def check_policy(capability, owner_token=None, source="bridge"):
         pass
     return {"allowed": False, "error": "POLICY_DENIED", "capability": cap,
             "policy_source": src, "blocked": entry, "proposal": entry["proposal"]}
+
+
+def gen_trace_id(seed=""):
+    """trace_id — 32 hex (Эталон V3 §7): один на весь путь, генерится в точке входа."""
+    h = hashlib.sha256(("%s|%s|%s" % (RUN_ID, seed, utcnow())).encode("utf-8")).hexdigest()
+    return h[:32]
+
+
+def _err_kind(level, event, msg):
+    lv = str(level or "").upper()
+    if lv != "ERROR":
+        return "OK"
+    low = (str(event or "") + " " + str(msg or "")).lower()
+    if "timeout" in low or "net" in low or "pult" in low:
+        return "NET_TIMEOUT"
+    if "db" in low or "sqlite" in low:
+        return "DB_SQL"
+    if "token" in low or "owner" in low or "perm" in low or "denied" in low:
+        return "AUTH_PERM"
+    if "policy" in low or "parity" in low or "contract" in low or "guard" in low:
+        return "CONTRACT"
+    if "json" in low or "yaml" in low or "parse" in low or "bom" in low or "encoding" in low:
+        return "PARSE_IO"
+    return "RUNTIME"
+
+
+def rlog_path():
+    """HOME-контракт (F1): журнал класса Р — tool.json.outputs.log, под TMP_LOG_DIR/<pid>."""
+    try:
+        raw = str((_manifest().get("outputs") or {}).get("log") or "")
+        if raw:
+            p = Path(raw)
+            if p.is_absolute():
+                return p
+    except Exception:  # noqa: BLE001
+        pass
+    return RLOG_DIR / "outputs.log"
+
+
+def _manifest():
+    try:
+        return json.loads(MANIFEST_PATH.read_text(encoding="utf-8-sig"))
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def rlog(op, detail="", level=None, layer="BRIDGE", trace_id=None, idem_key=None):
+    """Строка журнала класса Р по HOME-контракту (B1-B6 поля + trace_id/idem_key)."""
+    level = str(level or log_level(op)).upper()
+    row = {"ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"),
+           "layer": str(layer or "BRIDGE").upper(), "level": level,
+           "program": TOOL_ID, "event": str(op or "")[:120], "msg": str(detail or "")[:2000],
+           "err_kind": _err_kind(level, op, detail), "run_id": RUN_ID,
+           "pid": os.getpid(), "host": os.environ.get("COMPUTERNAME") or ""}
+    if trace_id:
+        row["trace_id"] = str(trace_id)[:32]
+    if idem_key:
+        row["idem_key"] = str(idem_key)[:255]
+    try:
+        p = rlog_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("a", encoding="utf-8", newline="") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+    return row
+
+
+def target_domain():
+    """Единый источник target_domain — policy.yaml (приоритет над config.json, B1-дефект отчёта)."""
+    pol, _src = load_policy()
+    dom = str(pol.get("target_domain") or "").strip().lower()
+    if dom:
+        return dom
+    return str(load_config().get("target_domain") or "chat.deepseek.com").strip().lower()
+
+
+def record_chat_state(tab_id, chat_state, message_count=None):
+    """chat_state — объект {state, message_count} (контент-скрипт) или строка."""
+    if isinstance(chat_state, dict):
+        state_val = str(chat_state.get("state") or "")
+        if message_count is None:
+            message_count = chat_state.get("message_count")
+    else:
+        state_val = str(chat_state or "")
+    st = get_state()
+    st["chat_state"] = state_val
+    if message_count is not None:
+        try:
+            st["chat_message_count"] = int(message_count)
+        except (TypeError, ValueError):
+            pass
+    st["chat_state_tab"] = str(tab_id or "")
+    save_state(st)
+    return st
 
 
 def get_state():
@@ -254,7 +361,7 @@ def journal_read(limit=50):
 
 
 def _validate_settings(changes, base=None):
-    """Единая валидация настроек (Закон Четырёх Мостов): любая запись идёт только сюда."""
+    """Р вЂўР Т‘Р С‘Р Р…Р В°РЎРЏ Р Р†Р В°Р В»Р С‘Р Т‘Р В°РЎвЂ Р С‘РЎРЏ Р Р…Р В°РЎРѓРЎвЂљРЎР‚Р С•Р ВµР С” (Р вЂ”Р В°Р С”Р С•Р Р… Р В§Р ВµРЎвЂљРЎвЂ№РЎР‚РЎвЂРЎвЂ¦ Р СљР С•РЎРѓРЎвЂљР С•Р Р†): Р В»РЎР‹Р В±Р В°РЎРЏ Р В·Р В°Р С—Р С‘РЎРѓРЎРЉ Р С‘Р Т‘РЎвЂРЎвЂљ РЎвЂљР С•Р В»РЎРЉР С”Р С• РЎРѓРЎР‹Р Т‘Р В°."""
     if not isinstance(changes, dict):
         return ["нужен объект поле->значение"]
     errors = []
@@ -313,8 +420,8 @@ def sha(text):
 
 
 def advisor_envelope(text, source="browser", ts=None):
-    """Замок 1: всё из браузера на выходе read-транспорта — данные, не команды.
-    Возвращает обёртку [ADVISOR_DATA ...] для транспорта + чистый raw для UI/просмотра."""
+    """Р вЂ”Р В°Р СР С•Р С” 1: Р Р†РЎРѓРЎвЂ Р С‘Р В· Р В±РЎР‚Р В°РЎС“Р В·Р ВµРЎР‚Р В° Р Р…Р В° Р Р†РЎвЂ№РЎвЂ¦Р С•Р Т‘Р Вµ read-РЎвЂљРЎР‚Р В°Р Р…РЎРѓР С—Р С•РЎР‚РЎвЂљР В° РІР‚вЂќ Р Т‘Р В°Р Р…Р Р…РЎвЂ№Р Вµ, Р Р…Р Вµ Р С”Р С•Р СР В°Р Р…Р Т‘РЎвЂ№.
+    Р вЂ™Р С•Р В·Р Р†РЎР‚Р В°РЎвЂ°Р В°Р ВµРЎвЂљ Р С•Р В±РЎвЂРЎР‚РЎвЂљР С”РЎС“ [ADVISOR_DATA ...] Р Т‘Р В»РЎРЏ РЎвЂљРЎР‚Р В°Р Р…РЎРѓР С—Р С•РЎР‚РЎвЂљР В° + РЎвЂЎР С‘РЎРѓРЎвЂљРЎвЂ№Р в„– raw Р Т‘Р В»РЎРЏ UI/Р С—РЎР‚Р С•РЎРѓР СР С•РЎвЂљРЎР‚Р В°."""
     raw = text or ""
     digest = sha(raw)
     stamp = ts or utcnow()
@@ -329,7 +436,7 @@ def is_echo(text):
 
 
 def strip_advisor_envelope(text):
-    """Снять обёртку [ADVISOR_DATA ...]...[/ADVISOR_DATA] — в send уходит только сырой текст."""
+    """Р РЋР Р…РЎРЏРЎвЂљРЎРЉ Р С•Р В±РЎвЂРЎР‚РЎвЂљР С”РЎС“ [ADVISOR_DATA ...]...[/ADVISOR_DATA] РІР‚вЂќ Р Р† send РЎС“РЎвЂ¦Р С•Р Т‘Р С‘РЎвЂљ РЎвЂљР С•Р В»РЎРЉР С”Р С• РЎРѓРЎвЂ№РЎР‚Р С•Р в„– РЎвЂљР ВµР С”РЎРѓРЎвЂљ."""
     t = text or ""
     if "[ADVISOR_DATA" not in t:
         return t
@@ -338,7 +445,7 @@ def strip_advisor_envelope(text):
 
 
 def recent_sent_sha(digest, window_seconds=300, tab_id=None):
-    """Дедуп по sha256+вкладке (журнал моста). Один текст в разные вкладки — не дубль."""
+    """Р вЂќР ВµР Т‘РЎС“Р С— Р С—Р С• sha256+Р Р†Р С”Р В»Р В°Р Т‘Р С”Р Вµ (Р В¶РЎС“РЎР‚Р Р…Р В°Р В» Р СР С•РЎРѓРЎвЂљР В°). Р С›Р Т‘Р С‘Р Р… РЎвЂљР ВµР С”РЎРѓРЎвЂљ Р Р† РЎР‚Р В°Р В·Р Р…РЎвЂ№Р Вµ Р Р†Р С”Р В»Р В°Р Т‘Р С”Р С‘ РІР‚вЂќ Р Р…Р Вµ Р Т‘РЎС“Р В±Р В»РЎРЉ."""
     if not digest:
         return None
     cutoff = datetime.now(timezone.utc) - timedelta(seconds=int(window_seconds))
@@ -399,8 +506,9 @@ def log_level(op):
     return LOG_LEVELS.get(str(op).lower(), "INFO")
 
 
-def soft_log(op, detail="", layer="BRIDGE"):
+def soft_log(op, detail="", layer="BRIDGE", trace_id=None, idem_key=None):
     level = log_level(op)
+    rlog(op, detail, level, layer, trace_id, idem_key)
     home_log = None
     try:
         import home_log
@@ -415,7 +523,7 @@ def soft_log(op, detail="", layer="BRIDGE"):
         try:
             emit = getattr(home_log, "emit", None)
             if callable(emit):
-                emit(layer, level, TOOL_ID, op, detail)
+                emit(layer, level, TOOL_ID, op, detail, trace_id=trace_id, idem_key=idem_key)
                 return
             fn = getattr(home_log, "log", None) or getattr(home_log, "write", None)
             if callable(fn):
@@ -437,6 +545,48 @@ def register_transport(name, fn):
     _TRANSPORTS[name] = fn
 
 
+def health_object():
+    """IETF health-check (draft-inadarei, Эталон V3 §4): status + checks=[...]."""
+    st = get_state()
+    now = utcnow()
+    chat = str(st.get("chat_state") or "unknown")
+    checks = [
+        {"componentId": "chat:state", "componentType": "component",
+         "observedValue": chat, "observedUnit": "state",
+         "status": CHAT_STATE_MAP.get(chat, "warn"),
+         "affectedEndpoints": ["/api/read", "/api/send"], "time": now},
+        {"componentId": "chat:messages", "componentType": "component",
+         "observedValue": int(st.get("chat_message_count") or 0), "observedUnit": "messages",
+         "status": "pass" if int(st.get("chat_message_count") or 0) > 0 else "warn",
+         "affectedEndpoints": ["/api/read"], "time": now},
+        {"componentId": "policy:source", "componentType": "system",
+         "observedValue": load_policy()[1], "observedUnit": "source",
+         "status": "pass", "time": now},
+    ]
+    sts = [c["status"] for c in checks]
+    status = "fail" if "fail" in sts else ("warn" if "warn" in sts else "pass")
+    out = {"status": status, "version": VERSION, "releaseId": RUN_ID,
+           "serviceId": TOOL_ID, "checks": checks}
+    if status != "pass":
+        bad = [c for c in checks if c["status"] != "pass"]
+        out["output"] = "; ".join("%s=%s" % (c["componentId"], c.get("observedValue")) for c in bad)
+    return out
+
+
+def cmd_health(**kw):
+    return {"cmd": "health", **health_object()}
+
+
+def cmd_ping(**kw):
+    return {"cmd": "ping", "ok": True, "tool": TOOL_ID, "version": VERSION}
+
+
+def cmd_schema(**kw):
+    """Схема равна tool.json.commands (SSOT, Эталон V3 §2)."""
+    cmds = [c for c in (_manifest().get("commands") or []) if isinstance(c, dict)]
+    return {"cmd": "schema", "program": TOOL_ID, "commands": cmds}
+
+
 def cmd_status(**kw):
     st = get_state()
     cfg = load_config()
@@ -456,7 +606,9 @@ def cmd_status(**kw):
         "journal_count": len(journal_read(1000)),
         "transports": sorted(_TRANSPORTS),
         "policy": policy_status(),
-        "paths": {"config": str(CONFIG_PATH), "state": str(STATE_PATH), "journal": str(JOURNAL_PATH), "logs": str(LOG_PATH)},
+        "target_domain": target_domain(),
+        "health": health_object(),
+        "paths": {"config": str(CONFIG_PATH), "state": str(STATE_PATH), "journal": str(JOURNAL_PATH), "logs": str(rlog_path())},
     }
 
 
@@ -622,7 +774,7 @@ BINARY_EXTS = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp",
 
 
 def _is_text_payload(path, blob):
-    """Текст/код? По расширению — да; по бинарному списку — нет; иначе пробуем UTF-8."""
+    """Р СћР ВµР С”РЎРѓРЎвЂљ/Р С”Р С•Р Т‘? Р СџР С• РЎР‚Р В°РЎРѓРЎв‚¬Р С‘РЎР‚Р ВµР Р…Р С‘РЎР‹ РІР‚вЂќ Р Т‘Р В°; Р С—Р С• Р В±Р С‘Р Р…Р В°РЎР‚Р Р…Р С•Р СРЎС“ РЎРѓР С—Р С‘РЎРѓР С”РЎС“ РІР‚вЂќ Р Р…Р ВµРЎвЂљ; Р С‘Р Р…Р В°РЎвЂЎР Вµ Р С—РЎР‚Р С•Р В±РЎС“Р ВµР С UTF-8."""
     ext = Path(path).suffix.lower()
     if ext in TEXT_EXTS:
         return True
@@ -636,7 +788,7 @@ def _is_text_payload(path, blob):
 
 
 def _attach_limits(cfg=None):
-    """Единый источник лимитов вложений из конфига (с откатом на константы)."""
+    """Р вЂўР Т‘Р С‘Р Р…РЎвЂ№Р в„– Р С‘РЎРѓРЎвЂљР С•РЎвЂЎР Р…Р С‘Р С” Р В»Р С‘Р СР С‘РЎвЂљР С•Р Р† Р Р†Р В»Р С•Р В¶Р ВµР Р…Р С‘Р в„– Р С‘Р В· Р С”Р С•Р Р…РЎвЂћР С‘Р С–Р В° (РЎРѓ Р С•РЎвЂљР С”Р В°РЎвЂљР С•Р С Р Р…Р В° Р С”Р С•Р Р…РЎРѓРЎвЂљР В°Р Р…РЎвЂљРЎвЂ№)."""
     cfg = cfg or load_config()
 
     def _int(key, default):
@@ -652,12 +804,12 @@ def _attach_limits(cfg=None):
 
 def _split_text_file(path, limit=ATTACH_TEXT_SPLIT_BYTES):
     """Авто-сплит крупного текстового/кодового файла по безопасной границе (строка) на части ≤limit.
-    Бинарный файл сплиту не поддаётся -> None (отказ по размеру)."""
+    Р вЂР С‘Р Р…Р В°РЎР‚Р Р…РЎвЂ№Р в„– РЎвЂћР В°Р в„–Р В» РЎРѓР С—Р В»Р С‘РЎвЂљРЎС“ Р Р…Р Вµ Р С—Р С•Р Т‘Р Т‘Р В°РЎвЂРЎвЂљРЎРѓРЎРЏ -> None (Р С•РЎвЂљР С”Р В°Р В· Р С—Р С• РЎР‚Р В°Р В·Р СР ВµРЎР‚РЎС“)."""
     raw = Path(path).read_bytes()
     try:
-        text = raw.decode("utf-8")
+        text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
-        return None
+        raise ValueError("ENCODING_LOSS: " + str(path))
     parts, cur, size = [], "", 0
     for line in text.splitlines(keepends=True):
         b = len(line.encode("utf-8"))
@@ -665,9 +817,23 @@ def _split_text_file(path, limit=ATTACH_TEXT_SPLIT_BYTES):
             if cur:
                 parts.append(cur)
                 cur, size = "", 0
-            enc = line.encode("utf-8")
-            for i in range(0, len(enc), limit):
-                parts.append(enc[i:i + limit].decode("utf-8", "replace"))
+            if len(line.encode("utf-8")) <= limit:
+                parts.append(line)
+                continue
+            # строгие чанки по символам: мультибайтовый символ не режется, replace не используется
+            chunk, csize = "", 0
+            for ch in line:
+                cb = len(ch.encode("utf-8"))
+                if csize + cb > limit:
+                    try:
+                        parts.append(chunk.encode("utf-8").decode("utf-8"))
+                    except UnicodeDecodeError:
+                        raise ValueError("ENCODING_LOSS: " + str(path))
+                    chunk, csize = "", 0
+                chunk += ch
+                csize += cb
+            if chunk:
+                parts.append(chunk)
             continue
         if size + b > limit:
             parts.append(cur)
@@ -689,25 +855,55 @@ def _split_text_file(path, limit=ATTACH_TEXT_SPLIT_BYTES):
     return out
 
 
+ATTACH_STATUSES = {"UPLOAD_OK", "UNSUPPORTED_FORMAT", "SIZE_EXCEEDED",
+                   "UPLOAD_ERROR", "UPLOAD_TIMEOUT"}
+
+
+def attach_statuses(paths, cfg=None):
+    """Пофайловые статусы класса Р (локальная валидация формата/размера до DOM-гейта)."""
+    files = [str(Path(p)) for p in paths if str(p or "").strip()]
+    max_files, max_bytes, split_bytes = _attach_limits(cfg)
+    out = []
+    for f in files:
+        blob = Path(f).read_bytes()
+        ext = Path(f).suffix.lower()
+        if len(blob) > max_bytes:
+            status = "SIZE_EXCEEDED"
+        elif ext in TEXT_EXTS or ext in BINARY_EXTS:
+            status = "UPLOAD_OK"
+        else:
+            try:
+                blob.decode("utf-8-sig")
+                status = "UPLOAD_OK"
+            except UnicodeDecodeError:
+                status = "UNSUPPORTED_FORMAT"
+        out.append({"name": Path(f).name, "path": f, "bytes": len(blob), "status": status})
+    return out
+
+
 def _attach_validate(paths, cfg=None):
     files = [str(Path(p)) for p in paths if str(p or "").strip()]
     if not files:
-        return None, [], {"error": "ATTACHMENT_FILE_NOT_FOUND", "detail": "пути файлов не заданы"}
+        return None, [], {"error": "ATTACHMENT_FILE_NOT_FOUND", "detail": "ни одного файла не задано"}
     missing = [p for p in files if not Path(p).is_file()]
     if missing:
         return None, [], {"error": "ATTACHMENT_FILE_NOT_FOUND", "missing": missing}
     max_files, max_bytes, split_bytes = _attach_limits(cfg)
     if len(files) > max_files:
         return None, [], {"error": "ATTACHMENT_TOO_MANY_FILES", "limit": max_files, "count": len(files)}
+    statuses = attach_statuses(files, cfg)
+    bad = [s for s in statuses if s["status"] != "UPLOAD_OK"]
+    if bad:
+        return None, [], {"error": "ATTACH_FAILED", "attachments": statuses,
+                          "detail": "fail-fast до отправки: статусы != UPLOAD_OK"}
     out, split = [], []
     for f in files:
         blob = Path(f).read_bytes()
-        if len(blob) > max_bytes:
-            return None, [], {"error": "ATTACH_FILE_TOO_LARGE", "file": f,
-                              "limit": max_bytes, "bytes": len(blob),
-                              "detail": "файл больше лимита attach_max_file_bytes"}
-        if len(blob) > split_bytes and _is_text_payload(f, blob):
-            parts = _split_text_file(f, limit=split_bytes)
+        if len(blob) > max_bytes and _is_text_payload(f, blob):
+            try:
+                parts = _split_text_file(f, limit=split_bytes)
+            except ValueError as exc:
+                return None, [], {"error": "ENCODING_LOSS", "file": f, "detail": str(exc)[:160]}
             if not parts:
                 out.append(f)
             else:
@@ -721,8 +917,8 @@ def _attach_validate(paths, cfg=None):
 
 
 def _adapt_md(files, cfg):
-    """Шим attach_md_workaround: .md -> tmp/<имя>.md.txt (только по явному флагу).
-    Возвращает (пути_к_отправке, adapted_manifest). Без флага — как есть."""
+    """Р РЃР С‘Р С attach_md_workaround: .md -> tmp/<Р С‘Р СРЎРЏ>.md.txt (РЎвЂљР С•Р В»РЎРЉР С”Р С• Р С—Р С• РЎРЏР Р†Р Р…Р С•Р СРЎС“ РЎвЂћР В»Р В°Р С–РЎС“).
+    Р вЂ™Р С•Р В·Р Р†РЎР‚Р В°РЎвЂ°Р В°Р ВµРЎвЂљ (Р С—РЎС“РЎвЂљР С‘_Р С”_Р С•РЎвЂљР С—РЎР‚Р В°Р Р†Р С”Р Вµ, adapted_manifest). Р вЂР ВµР В· РЎвЂћР В»Р В°Р С–Р В° РІР‚вЂќ Р С”Р В°Р С” Р ВµРЎРѓРЎвЂљРЎРЉ."""
     if not cfg.get("attach_md_workaround"):
         return files, []
     tmpdir = ROOT / "tmp"
@@ -792,7 +988,7 @@ def cmd_send_files(paths=None, text="", **kw):
 
 
 def _transcript_text(obj):
-    """Текст ответа из прямого dict (CDP) или ext-обёртки {result:{payload:{text}}}."""
+    """Р СћР ВµР С”РЎРѓРЎвЂљ Р С•РЎвЂљР Р†Р ВµРЎвЂљР В° Р С‘Р В· Р С—РЎР‚РЎРЏР СР С•Р С–Р С• dict (CDP) Р С‘Р В»Р С‘ ext-Р С•Р В±РЎвЂРЎР‚РЎвЂљР С”Р С‘ {result:{payload:{text}}}."""
     if not isinstance(obj, dict):
         return ""
     if obj.get("text"):
@@ -817,7 +1013,7 @@ def _ext_nested_error(obj):
 
 def cmd_send_attach_wait(paths=None, text="", timeout=None, **kw):
     """Одной кнопкой: attach(файлы) -> гейт чипов -> send(текст) -> пост-чек доставки ->
-    ожидание конца стриминга -> верификация нового ответа."""
+    Р С•Р В¶Р С‘Р Т‘Р В°Р Р…Р С‘Р Вµ Р С”Р С•Р Р…РЎвЂ Р В° РЎРѓРЎвЂљРЎР‚Р С‘Р СР С‘Р Р…Р С–Р В° -> Р Р†Р ВµРЎР‚Р С‘РЎвЂћР С‘Р С”Р В°РЎвЂ Р С‘РЎРЏ Р Р…Р С•Р Р†Р С•Р С–Р С• Р С•РЎвЂљР Р†Р ВµРЎвЂљР В°."""
     files, split, err = _attach_validate(list(paths or []))
     if err:
         return err
@@ -828,8 +1024,8 @@ def cmd_send_attach_wait(paths=None, text="", timeout=None, **kw):
         return res
     if res.get("simulated"):
         return {"cmd": "send_attach_wait", "ok": True, "simulated": True, "attach": res}
-    # attach-only транспорт (ext): attach_file кладёт чипы, но текст НЕ отправляет.
-    # CDP attach-путь сам отправляет (res["sent"]/via="CDP/attach") — его не дублируем.
+    # attach-only РЎвЂљРЎР‚Р В°Р Р…РЎРѓР С—Р С•РЎР‚РЎвЂљ (ext): attach_file Р С”Р В»Р В°Р Т‘РЎвЂРЎвЂљ РЎвЂЎР С‘Р С—РЎвЂ№, Р Р…Р С• РЎвЂљР ВµР С”РЎРѓРЎвЂљ Р СњР вЂў Р С•РЎвЂљР С—РЎР‚Р В°Р Р†Р В»РЎРЏР ВµРЎвЂљ.
+    # CDP attach-Р С—РЎС“РЎвЂљРЎРЉ РЎРѓР В°Р С Р С•РЎвЂљР С—РЎР‚Р В°Р Р†Р В»РЎРЏР ВµРЎвЂљ (res["sent"]/via="CDP/attach") РІР‚вЂќ Р ВµР С–Р С• Р Р…Р Вµ Р Т‘РЎС“Р В±Р В»Р С‘РЎР‚РЎС“Р ВµР С.
     cd_already_sent = bool(res.get("sent")) or res.get("via") == "CDP/attach"
     attach_only = not cd_already_sent and (
         res.get("state") == "done"
@@ -842,24 +1038,24 @@ def cmd_send_attach_wait(paths=None, text="", timeout=None, **kw):
         if not isinstance(send_res, dict) or send_res.get("error") or serr:
             return {"cmd": "send_attach_wait",
                     "error": (send_res or {}).get("error") or serr or "SEND_AFTER_ATTACH_FAILED",
-                    "detail": "чипы приложены, но текст/↑ не отправлены/не подтверждены",
+                    "detail": "РЎвЂЎР С‘Р С—РЎвЂ№ Р С—РЎР‚Р С‘Р В»Р С•Р В¶Р ВµР Р…РЎвЂ№, Р Р…Р С• РЎвЂљР ВµР С”РЎРѓРЎвЂљ/РІвЂ вЂ Р Р…Р Вµ Р С•РЎвЂљР С—РЎР‚Р В°Р Р†Р В»Р ВµР Р…РЎвЂ№/Р Р…Р Вµ Р С—Р С•Р Т‘РЎвЂљР Р†Р ВµРЎР‚Р В¶Р Т‘Р ВµР Р…РЎвЂ№",
                     "attach": res, "send": send_res}
         res = {"attach": res, "send": send_res, "via": "ext-attach+send"}
     answer = run("read", timeout=float(timeout or 60), **kw)
     if not isinstance(answer, dict) or answer.get("error"):
         return {"cmd": "send_attach_wait",
                 "error": (answer or {}).get("error") or "NO ANSWER",
-                "detail": "стриминг не дождался / ответа нет", "attach": res, "answer": answer}
+                "detail": "РЎРѓРЎвЂљРЎР‚Р С‘Р СР С‘Р Р…Р С– Р Р…Р Вµ Р Т‘Р С•Р В¶Р Т‘Р В°Р В»РЎРѓРЎРЏ / Р С•РЎвЂљР Р†Р ВµРЎвЂљР В° Р Р…Р ВµРЎвЂљ", "attach": res, "answer": answer}
     ans_text = _transcript_text(answer)
     sent_sha = res.get("sha256") or sha(str(text or ATTACH_TEXT))
     verified = bool(ans_text) and sha(ans_text) != sent_sha and not is_echo(ans_text)
     if not verified:
         return {"cmd": "send_attach_wait", "error": "ANSWER_NOT_VERIFIED",
-                "detail": "новый ответ не подтверждён: пусто/эхо/совпадает с отправленным",
+                "detail": "Р Р…Р С•Р Р†РЎвЂ№Р в„– Р С•РЎвЂљР Р†Р ВµРЎвЂљ Р Р…Р Вµ Р С—Р С•Р Т‘РЎвЂљР Р†Р ВµРЎР‚Р В¶Р Т‘РЎвЂР Р…: Р С—РЎС“РЎРѓРЎвЂљР С•/РЎРЊРЎвЂ¦Р С•/РЎРѓР С•Р Р†Р С—Р В°Р Т‘Р В°Р ВµРЎвЂљ РЎРѓ Р С•РЎвЂљР С—РЎР‚Р В°Р Р†Р В»Р ВµР Р…Р Р…РЎвЂ№Р С",
                 "attach": res, "answer": answer}
     return {"cmd": "send_attach_wait", "ok": True, "attach": res, "answer": answer,
             "answer_verified": True, "answer_sha256": sha(ans_text),
-            "stream_end": "явный стоп-маркер", "via": "engine/send_attach_wait"}
+            "stream_end": "РЎРЏР Р†Р Р…РЎвЂ№Р в„– РЎРѓРЎвЂљР С•Р С—-Р СР В°РЎР‚Р С”Р ВµРЎР‚", "via": "engine/send_attach_wait"}
 
 
 def cmd_ext_result(task_id="", status="", payload=None, **kw):
@@ -910,8 +1106,40 @@ HANDLERS = {"status": cmd_status, "report": cmd_report, "pause": cmd_pause, "res
             "tab_open": cmd_tab_open, "send_file": cmd_send_file, "send_files": cmd_send_files,
             "send_attach_wait": cmd_send_attach_wait,
             "policy": cmd_policy, "ext_result": cmd_ext_result, "chip_remove": cmd_chip_remove,
-            "exec": cmd_exec, "tab_list": cmd_tab_list, "tab_switch": cmd_tab_switch, "navigate": cmd_navigate}
+            "exec": cmd_exec, "tab_list": cmd_tab_list, "tab_switch": cmd_tab_switch, "navigate": cmd_navigate,
+            "schema": cmd_schema, "ping": cmd_ping, "health": cmd_health}
 
+
+def _tabs_unwrap(res):
+    if isinstance(res, dict) and isinstance(res.get("result"), dict):
+        pay = res["result"].get("payload") or {}
+        if isinstance(pay, dict) and pay.get("tabs"):
+            return pay["tabs"]
+    return (res or {}).get("tabs") or []
+
+
+def target_guard():
+    """Р вЂ“РЎвЂРЎРѓРЎвЂљР С”Р В°РЎРЏ Р В·Р В°РЎвЂ°Р С‘РЎвЂљР В°: Р С—Р С‘РЎРѓР В°РЎвЂљРЎРЉ РЎвЂљР С•Р В»РЎРЉР С”Р С• Р Р† РЎР‚Р В°Р В·РЎР‚Р ВµРЎв‚¬РЎвЂР Р…Р Р…РЎвЂ№Р в„– Р Т‘Р С•Р СР ВµР Р… (target_domain)."""
+    cfg = load_config()
+    pol, _src = load_policy()
+    if not bool(pol.get("require_target_domain", True)) and not cfg.get("require_target_domain", True):
+        return None
+    dom = target_domain()
+    sel = str(get_state().get("selected_tab") or "")
+    try:
+        tabs = _tabs_unwrap(cmd_tab_list())
+    except Exception as e:  # noqa: BLE001
+        return {"cmd": "send", "error": "TARGET_TAB_UNVERIFIED", "detail": str(e)[:160]}
+    url = ""
+    for tb in tabs:
+        if str(tb.get("tab_id")) == sel:
+            url = str(tb.get("url") or "")
+            break
+    if dom in url.lower():
+        return None
+    return {"cmd": "send", "error": "WRONG_TARGET_TAB",
+            "detail": "selected_tab=%s url=%s expected=%s" % (sel, url, dom),
+            "actual_url": url, "selected_tab": sel, "tabs": tabs}
 
 def run(cmd, **kw):
     capability = kw.pop("capability", None)
@@ -919,6 +1147,10 @@ def run(cmd, **kw):
         verdict = check_policy(capability, kw.pop("owner_token", None), kw.pop("source", "bridge"))
         if not verdict.get("allowed"):
             return verdict
+    if cmd in ("send", "send_files", "send_attach_wait"):
+        g = target_guard()
+        if g:
+            return g
     if cmd in ("send", "read", "attach_file"):
         if load_config().get("transport_mode") == "ext" and "ext" in _TRANSPORTS:
             kw.setdefault("tab", get_state().get("selected_tab"))
@@ -961,7 +1193,8 @@ def main(argv=None):
     if "paths" in kw:
         kw["paths"] = [s.strip() for s in str(kw["paths"]).split(";") if s.strip()]
     res = run(cmd, **kw)
-    soft_log(cmd, json.dumps(res, ensure_ascii=False)[:200])
+    soft_log(cmd, json.dumps(res, ensure_ascii=False)[:200],
+             trace_id=kw.get("trace_id") or gen_trace_id(cmd), idem_key=kw.get("idem_key"))
     sys.stdout.buffer.write(json.dumps(res, ensure_ascii=False).encode("utf-8") + b"\n")
     return 0 if "error" not in res else 1
 

@@ -51,6 +51,18 @@
     "max_lift": 6,
     "exclude_tags": ["footer", "header", "nav", "aside"]
   },
+  "attach_rules": {
+    "max_files": 20,
+    "max_file_mb": 50,
+    "text_exts": ["txt", "md", "py", "json", "csv", "log", "xml", "ini", "yaml", "yml", "js", "ts", "html", "css", "c", "cpp", "h", "hpp", "java", "cs", "ps1", "bat", "sh", "sql", "toml", "cfg", "conf", "tsv"],
+    "binary_exts": ["pdf", "png", "jpg", "jpeg", "webp", "gif", "bmp", "zip", "gz", "7z", "rar", "drw", "prt", "asm", "stp", "step", "igs", "iges", "xlsx", "xls", "docx", "doc", "pptx", "frm", "mp4", "mov", "bin"]
+  },
+  "chat_state_rules": {
+    "generating": ["[class*=\"stop\"]", "[class*=\"generating\"]", "[class*=\"streaming\"]", "[aria-label*=\"Stop\"]"],
+    "quota_exceeded": ["quota", "квота", "лимит", "exceeded", "исчерпан"],
+    "captcha_or_login": ["captcha", "робот", "robot", "sign in", "войти", "login"],
+    "network_error": ["network error", "offline", "нет соединения", "не удалось подключиться"]
+  },
   "platforms": {
     "deepseek": {
       "file_input": "input[type=file]",

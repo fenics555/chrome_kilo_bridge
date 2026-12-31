@@ -7,6 +7,11 @@ from pathlib import Path
 import bridge_core
 import bridge_client
 
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+except Exception:  # noqa: BLE001
+    pass
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     import kilo_bridge  # noqa: F401  транспорт 'kilo'
@@ -46,7 +51,7 @@ def parse(argv):
                 continue
             if key == "text_file":
                 try:
-                    kw["text"] = Path(rest[i + 1]).read_text(encoding="utf-8")
+                    kw["text"] = Path(rest[i + 1]).read_text(encoding="utf-8-sig")
                 except (OSError, IndexError) as exc:
                     kw["_cli_error"] = "TEXT_FILE_UNREADABLE: " + str(exc)[:120]
                 i += 2

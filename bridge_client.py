@@ -13,7 +13,8 @@ import urllib.request
 
 import bridge_core
 
-LOCAL_COMMANDS = {"status", "journal", "report", "config", "policy", "pause", "resume"}
+LOCAL_COMMANDS = {"status", "journal", "report", "config", "policy", "pause", "resume",
+                  "health", "schema", "ping"}
 
 ROUTES = {"tab_select": "tabs/select", "tab_open": "tabs/open", "tab_list": "tabs/list",
           "tab_switch": "tabs/switch", "chip_remove": "chip/remove", "launch": "chrome/launch"}

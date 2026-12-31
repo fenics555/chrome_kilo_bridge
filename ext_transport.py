@@ -39,8 +39,10 @@ def max_polls():
 
 
 def _files_payload(paths, chunk_max=4 * 1024 * 1024):
-    """Файлы -> JSON-serializable чанки base64 (расширение ФС не читает, SPEC §3.5)."""
+    """Файлы -> JSON-serializable чанки base64 (расширение ФС не читает, SPEC §3.5).
+    Пофайловые статусы (attach_status) считает движок bridge_core — единый источник."""
     out = []
+    stmap = {s["path"]: s["status"] for s in bridge_core.attach_statuses(list(paths))}
     for p in paths:
         blob = pathlib.Path(p).read_bytes()
         if len(blob) > chunk_max:
@@ -48,18 +50,33 @@ def _files_payload(paths, chunk_max=4 * 1024 * 1024):
         out.append({"name": pathlib.Path(p).name, "mime": "text/plain",
                     "sha256": hashlib.sha256(blob).hexdigest(),
                     "path": str(pathlib.Path(p).resolve()),
+                    "status": stmap.get(str(pathlib.Path(p)), "UPLOAD_OK"),
                     "base64": __import__("base64").b64encode(blob).decode("ascii")})
     return out, None
 
 
-def _seen(tab, client_id):
+def _seen(tab, client_id, url=None):
     t = str(tab or "")
     if not t:
         return None
     rec = SEEN.setdefault(t, {"client_id": str(client_id or ""), "first_poll": bridge_core.utcnow()})
     rec["ts"] = time.time()
     rec["last_poll"] = bridge_core.utcnow()
+    if url:
+        rec["url"] = str(url)
     return t
+
+
+def _target_check(tab):
+    """URL-гейт B1: фактический URL вкладки против target_domain (policy.yaml). Возвращает actual_url при несовпадении."""
+    cfg = bridge_core.load_config()
+    if not cfg.get("require_target_domain", True):
+        return None
+    dom = bridge_core.target_domain()
+    url = str((SEEN.get(str(tab or "")) or {}).get("url") or "")
+    if dom in url.lower():
+        return None
+    return url
 
 
 
@@ -79,6 +96,11 @@ def enqueue(cmd, tab_id, payload=None, timeout=DEFAULT_TIMEOUT):
     tab = str(tab_id or "")
     if not tab:
         return {"cmd": cmd, "error": "NO TAB SELECTED — укажи ext tab_id из /api/tabs"}
+    actual = _target_check(tab)
+    if actual is not None:
+        bridge_core.soft_log("target_guard", f"WRONG_TARGET_TAB tab={tab} actual_url={actual or '-'} expected={bridge_core.target_domain()}")
+        return {"cmd": cmd, "error": "WRONG_TARGET_TAB", "actual_url": actual,
+                "expected_domain": bridge_core.target_domain(), "tab_id": tab}
     with _LOCK:
         if tab not in SEEN:
             bridge_core.soft_log("ext_result", "timeout=false error=PULT_UNAVAILABLE tab=" + tab)
@@ -120,11 +142,11 @@ def enqueue(cmd, tab_id, payload=None, timeout=DEFAULT_TIMEOUT):
             "result": res, "ext_tab_id": tab}
 
 
-def poll(client_id, tab_id, wait=MAX_WAIT, op=None):
+def poll(client_id, tab_id, wait=MAX_WAIT, op=None, url=None):
     """Расширение->пульт: long-poll. None -> 204. Идемпотентность: та же pending-задача."""
     global POLLS_ACTIVE
     prune_seen()
-    tab = _seen(tab_id, client_id)
+    tab = _seen(tab_id, client_id, url)
     if tab is None:
         return {"error": "нужен tab_id"}
     w = min(max(int(wait or MAX_WAIT), 1), MAX_WAIT)
@@ -180,6 +202,9 @@ def submit_result(task_id, status, payload=None):
         return {"error": "STALE_TASK", "detail": "повторная отправка запрещена (F5 без генерации)"}
     task["state"] = "done"
     task["result"] = {"status": str(status or ""), "payload": payload}
+    if isinstance(payload, dict) and payload.get("chat_state"):
+        bridge_core.record_chat_state(task["tab_id"], payload.get("chat_state"),
+                                      payload.get("message_count"))
     if isinstance(payload, dict) and payload.get("error") == "ext_timeout":
         bridge_core.soft_log("ext_result", f"task_failed:ext_timeout task={task['task_id']}")
     elif isinstance(payload, dict) and payload.get("error"):
@@ -194,8 +219,18 @@ def ext_transport(cmd, **kw):
     if cmd == "tabs":
         sel = bridge_core.get_state().get("selected_tab")
         prune_seen()
-        tabs = [{"tab_id": t, "client_id": r["client_id"], "last_poll": r["last_poll"]} for t, r in SEEN.items()]
-        return {"cmd": "tabs", "tabs": tabs, "selected_tab": sel, "transport": "ext"}
+        dom = bridge_core.target_domain()
+        require = bool(bridge_core.load_config().get("require_target_domain", True))
+        tabs = [{"tab_id": t, "client_id": r["client_id"], "last_poll": r["last_poll"],
+                 "actual_url": str(r.get("url") or ""),
+                 "target_ok": (not require) or dom in str(r.get("url") or "").lower()}
+                for t, r in SEEN.items()]
+        out = {"cmd": "tabs", "tabs": tabs, "selected_tab": sel, "transport": "ext",
+               "target_domain": dom}
+        if require and sel and dom not in str((SEEN.get(str(sel)) or {}).get("url") or "").lower():
+            out["error"] = "WRONG_TARGET_TAB"
+            out["actual_url"] = str((SEEN.get(str(sel)) or {}).get("url") or "")
+        return out
     if cmd == "no_tab_error":
         return {"error": "NO TAB SELECTED — укажи ext tab_id из /api/tabs"}
     if cmd == "ext_result":

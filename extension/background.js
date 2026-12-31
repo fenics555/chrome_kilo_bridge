@@ -130,12 +130,13 @@ async function setFilesCdp(target, selectors, paths) {
   return { ok: true, count: paths.length, backend_node_id: backend };
 }
 
-async function apiPoll(op, tabId, wait) {
+async function apiPoll(op, tabId, wait, url) {
   const u = new URL(PULT + "/api/ext/poll");
   u.searchParams.set("wait", String(wait || WAIT));
   u.searchParams.set("client_id", await loadClient());
   if (tabId) u.searchParams.set("tab_id", String(tabId));
   if (op) u.searchParams.set("op", op);
+  if (url) u.searchParams.set("url", String(url));
   let r;
   try {
     r = await fetch(u.toString(), { signal: AbortSignal.timeout((WAIT + 6) * 1000) });
@@ -144,7 +145,11 @@ async function apiPoll(op, tabId, wait) {
   }
   if (r.status === 204) return null;
   const j = await r.json().catch(() => null);
-  return j && j.task ? j.task : null;
+  if (!j) return null;
+  if (j.target_domain) {
+    try { await chrome.storage.local.set({ kb_target_domain: j.target_domain }); } catch (e) { }
+  }
+  return j;
 }
 
 async function report(taskId, status, payload) {
@@ -275,7 +280,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       } else if (msg.op === "main" && sender.tab) {
         sendResponse(await runMain(sender.tab.id, msg.action, msg.args));
       } else if (msg.op === "poll" && sender.tab) {
-        sendResponse({ task: await apiPoll(msg.resume ? "resume" : null, sender.tab.id, 1) });
+        const resp = await apiPoll(msg.resume ? "resume" : null, sender.tab.id, 1, sender.tab.url);
+        sendResponse({ task: resp && resp.task, target_domain: resp && resp.target_domain });
       } else if (msg.op === "activate" && sender.tab) {
         await chrome.tabs.update(sender.tab.id, { active: true });
         if (sender.tab.windowId) await chrome.windows.update(sender.tab.windowId, { focused: true });
@@ -305,7 +311,13 @@ async function pickTab() {
       "https://chat.google.com/*", "https://www.giga.chat/*", "https://alice.yandex.ru/*",
       "https://kimi.com/*", "https://longcat.ai/*"
     ] });
-    return tabs.length ? tabs[0].id : null;
+    if (!tabs.length) return null;
+    const dom = String((await chrome.storage.local.get("kb_target_domain")).kb_target_domain || "").toLowerCase();
+    const onTarget = (t) => dom && String(t.url || "").toLowerCase().includes(dom);
+    const activeTarget = tabs.find((t) => t.active && onTarget(t));
+    if (activeTarget) return activeTarget.id;
+    const byTarget = tabs.find(onTarget);
+    return (byTarget || tabs[0]).id;
   } catch (e) { return null; }
 }
 
@@ -313,8 +325,11 @@ async function mainLoop() {
   try {
     await loadClient();
     const pollTab = await pickTab();
+    let pollUrl = "";
+    try { const tb = pollTab ? await chrome.tabs.get(pollTab) : null; pollUrl = (tb && tb.url) || ""; } catch (e) { }
     console.log("[kb] v1.0.1 poll tab=" + String(pollTab) + " at " + Date.now());
-    const task = await apiPoll(null, pollTab, WAIT);
+    const resp = await apiPoll(null, pollTab, WAIT, pollUrl);
+    const task = resp && resp.task;
     console.log("[kb] poll done", !!task);
     if (task) await deliver(task);
   } catch (e) {

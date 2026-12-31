@@ -125,12 +125,12 @@ def step_api():
     api.journal = str(SANDBOX / "api_out" / "_api_journal.log")
     Path(api.in_dir).mkdir(parents=True, exist_ok=True)
     Path(api.out_dir).mkdir(parents=True, exist_ok=True)
-    tool = json.loads((ROOT / "tool.json").read_text(encoding="utf-8"))
-    declared = tool.get("commands") or []
+    tool = json.loads((ROOT / "tool.json").read_text(encoding="utf-8-sig"))
+    declared = [(c.get("name") if isinstance(c, dict) else c) for c in (tool.get("commands") or [])]
     missing = [c for c in declared if c not in api.commands and c not in bridge_core.HANDLERS]
     check("API приёмка Закона №7: у каждой команды tool.json есть handler", not missing,
           f"{len(declared)} заявлено, файл-API={len(api.commands)}, движок={len(bridge_core.HANDLERS)}")
-    schema_cmds = [c["cmd"] for c in api.schema().get("commands", [])]
+    schema_cmds = [c["cmd"] for c in api.schema()]
     api_declared = set((tool.get("api") or {}).get("commands") or [])
     check("API schema() покрывает tool.json.api.commands", api_declared <= set(schema_cmds),
           f"schema={sorted(schema_cmds)}")

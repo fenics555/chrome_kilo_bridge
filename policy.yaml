@@ -10,3 +10,7 @@ deny_capabilities:
   - bypass:stage7_acceptance
   - modify:bridge_policy
 require_owner_token: true
+
+# Единый источник target_domain (приоритет над config.json — дефект B1 отчёта 30.12.2026).
+target_domain: chat.deepseek.com
+require_target_domain: true

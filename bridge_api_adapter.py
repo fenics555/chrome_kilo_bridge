@@ -97,11 +97,15 @@ class FileApi:
         self.commands[cmd] = (handler, read)
 
     def schema(self):
-        out = {"ok": True, "program": bridge_core.TOOL_ID, "commands":
-               [{"cmd": k, "read": r} for k, (h, r) in self.commands.items()]}
-        if TRANSPORT_ERROR:
-            out["transport_error"] = TRANSPORT_ERROR
-        return out
+        """Контракт (Эталон V3 §2 + гейт bridge_check): schema() iterable — имена == registered
+        commands; summary/params — из tool.json (SSOT). Обёртка {commands: [...]} — у handler'а."""
+        manifest = bridge_core._manifest()
+        by_name = {c.get("name"): c for c in manifest.get("commands") or [] if isinstance(c, dict)}
+        return [
+            {"cmd": k, "name": k, "read": r,
+             "summary": (by_name.get(k) or {}).get("summary", ""),
+             "params": (by_name.get(k) or {}).get("params", {"type": "object", "additionalProperties": False})}
+            for k, (h, r) in self.commands.items()]
 
     def clean_api(self):
         for d in (self.in_dir, self.out_dir):
@@ -157,7 +161,7 @@ class FileApi:
                 continue
             path = os.path.join(self.in_dir, fname)
             try:
-                with open(path, encoding="utf-8") as fh:
+                with open(path, encoding="utf-8-sig") as fh:
                     cmd = json.load(fh)
             except (OSError, ValueError) as exc:
                 self._answer(fname[:-5], {"ok": False, "error": "bad json: %s" % str(exc)[:150]})
@@ -309,6 +313,9 @@ def h_policy(cmd):
 def h_ping(cmd):
     return {"ok": True, "cmd": "ping", "program": bridge_core.TOOL_ID}
 
+def h_health(cmd):
+    return okwrap(bridge_client.call("health"))
+
 
 def build_api(base_dir=None):
     api = FileApi(base_dir)
@@ -337,7 +344,8 @@ def build_api(base_dir=None):
     api.register("exec", h_exec, read=False)
     api.register("policy", h_policy, read=True)
     api.register("ping", h_ping, read=True)
-    api.register("schema", lambda cmd: api.schema(), read=True)
+    api.register("health", h_health, read=True)
+    api.register("schema", lambda cmd: {"commands": api.schema()}, read=True)
     return api
 
 

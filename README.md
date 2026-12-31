@@ -4,6 +4,19 @@
 
 Репозиторий: `https://github.com/fenics555/chrome_kilo_bridge` (ветка `main`).
 
+## ПАСПОРТ — ДВИЖОК
+
+- Движок: `bridge_core.py` — единственный вход `run(cmd)`, RC 0/1/2 (контракт `AUDIT_PROGRAMM`).
+- Руки: CLI `bridge_cli.py`, файловый API `bridge_api_adapter.py` (поллер один), HTTP `bridge_http.py` (порт 11520), MV3-расширение `extension/` — все зовут один движок.
+- Служебные команды Эталона V3: `status` (health), `schema` (== `tool.json.commands`), `ping`, `health` (IETF `checks`).
+- Лог: `D:\AI\tmp\log\chrome_kilo_bridge\outputs.log` (HOME-поля + `trace_id`/`idem_key`), retention-ключ в `D:\AI\tmp\log\retention.json` (`"chrome_kilo_bridge": 30`).
+
+## ПАСПОРТ — ОКНО
+
+- GUI-окно (tkinter) отсутствует по решению владельца: мост headless, пуск без окна — через `launch_pult.bat`, CLI и расширение.
+- Рабочее «окно» — целевая вкладка Chrome `chat.deepseek.com` (единственный источник `target_domain` — `policy.yaml`); чужая вкладка — отказ `WRONG_TARGET_TAB` с `actual_url`.
+- Кнопка «README» в окне отсутствует (окна нет); текст README — источник практики моста.
+
 ## Архитектура
 
 - Ядро — `bridge_core.py` (Закон №7): один движок `run(cmd)`; все мосты вызывают только его.

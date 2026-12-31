@@ -7,6 +7,7 @@ chrome_profile_main/
 chrome_profile_main
 recon_kilo_db.out
 tests/_*.txt
+tests/_tmp_*/
 tests/fixtures/
 *.db
 *.pem

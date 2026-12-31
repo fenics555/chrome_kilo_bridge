@@ -30,6 +30,38 @@ function firstMatch(selectors) {
   return null;
 }
 
+const ATTACH_STATUS = { OK: "UPLOAD_OK", UNSUPPORTED: "UNSUPPORTED_FORMAT", SIZE: "SIZE_EXCEEDED",
+                        ERROR: "UPLOAD_ERROR", TIMEOUT: "UPLOAD_TIMEOUT" };
+
+// Локальная валидация файла до DOM-гейта: правила — единый дом selectors.json (attach_rules).
+function localFileStatus(f, pl) {
+  if (f && f.status) return f.status;
+  const rules = SEL.attach_rules || {};
+  const ext = String((f && f.name) || "").split(".").pop().toLowerCase();
+  const maxMb = (pl && pl.max_file_mb) || rules.max_file_mb || 50;
+  const bytes = f && f.base64 ? Math.ceil(f.base64.length * 3 / 4) : 0;
+  if (bytes > maxMb * 1024 * 1024) return ATTACH_STATUS.SIZE;
+  const text = rules.text_exts || [], binary = rules.binary_exts || [];
+  if (!text.includes(ext) && !binary.includes(ext)) return ATTACH_STATUS.UNSUPPORTED;
+  return ATTACH_STATUS.OK;
+}
+
+// chat_state телеметрия (IETF health): существующие read_selectors + аккуратные эвристики.
+function chatState() {
+  const rules = SEL.chat_state_rules || {};
+  const text = String((document.body && document.body.innerText) || "").toLowerCase();
+  const kw = (arr) => Array.isArray(arr) && arr.some((w) => text.includes(String(w).toLowerCase()));
+  const counts = {};
+  for (const s of SEL.read_selectors) counts[s] = document.querySelectorAll(s).length;
+  const message_count = Object.values(counts).reduce((a, b) => a + b, 0);
+  let state = "ready";
+  if (kw(rules.captcha_or_login)) state = "captcha_or_login";
+  else if (kw(rules.quota_exceeded)) state = "quota_exceeded";
+  else if (!navigator.onLine || kw(rules.network_error)) state = "network_error";
+  else if ((rules.generating || []).some((s) => document.querySelector(s))) state = "generating";
+  return { state, message_count };
+}
+
 function shadowMode(pl) {
   return (pl && pl.shadow) || SEL.shadow_default || "auto";
 }
@@ -260,7 +292,7 @@ function resolveSendButton(input, pl, p) {
   return button;
 }
 
-// Ждать готовности ВСЕХ N чипов (leaf с именем, без локального спиннера).
+// Ждать готовности ВСЕХ N чипов (leaf с именем, без локального спиннера) + пофайловые статусы.
 async function waitChipsReady(names, input, button, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   let st = { ready: 0, total: names.length, missing: names.slice(), spinner: false };
@@ -271,10 +303,22 @@ async function waitChipsReady(names, input, button, timeoutMs) {
     for (const n of names) {
       if (findLeaf(n, input, button)) { st.ready++; if (spin) st.spinner = true; } else st.missing.push(n);
     }
-    if (st.ready === st.total) return { ...st, allReady: true };
+    if (st.ready === st.total) return { ...st, allReady: true, statuses: names.map(() => ATTACH_STATUS.OK) };
     await new Promise((r) => setTimeout(r, 250));
   }
-  return { ...st, allReady: st.ready === st.total };
+  const statuses = names.map((n) => st.missing.includes(n) ? ATTACH_STATUS.ERROR : ATTACH_STATUS.TIMEOUT);
+  return { ...st, allReady: st.ready === st.total, statuses };
+}
+
+// Очистка сбойного чипа (тот же механизм, что chip_remove) — до клика отправки.
+async function removeBadChip(name, input, button) {
+  const ctl = [...document.querySelectorAll("[aria-label],[title]")].find((el) => {
+    const s = (el.getAttribute("aria-label") || "") + " " + (el.getAttribute("title") || "");
+    return /удал|remove|убрать/i.test(s) && s.includes(name) && el.offsetParent !== null;
+  });
+  if (!ctl) return false;
+  ctl.click();
+  return true;
 }
 
 async function waitChipsGone(names, input, button, timeoutMs) {
@@ -321,12 +365,12 @@ async function execTask(task) {
     for (let i = 0; i < 8; i++) {
       cur = readAnswer(pl);
       const t = (cur && cur.text) || "";
-      if (t && t === prev) return { status: "ok", payload: { ...cur, stable: true } };
+      if (t && t === prev) return { status: "ok", payload: { ...cur, stable: true, chat_state: chatState() } };
       prev = t;
       await new Promise((r) => setTimeout(r, 600));
     }
     const last = cur || readAnswer(pl);
-    return { status: "ok", payload: { ...last, stable: false } };
+    return { status: "ok", payload: { ...last, stable: false, chat_state: chatState() } };
   }
 
   if (cmd === "send") {
@@ -338,6 +382,15 @@ async function execTask(task) {
     if (!input) return { status: "error", payload: { error: "NO_INPUT" } };
     if (chipNames.length) {
       const ready = await waitChipsReady(chipNames, input, resolveSendButton(input, pl, p), 15000);
+      const statuses = ready.statuses || chipNames.map(() => ATTACH_STATUS.OK);
+      const bad = [];
+      for (let i = 0; i < chipNames.length; i++) {
+        if (statuses[i] !== ATTACH_STATUS.OK) bad.push({ name: chipNames[i], status: statuses[i] });
+      }
+      if (bad.length) {
+        for (const b of bad) await removeBadChip(b.name, input, resolveSendButton(input, pl, p));
+        return { status: "error", payload: { error: "ATTACH_FAILED", attachments: bad } };
+      }
       if (!ready.allReady) return { status: "error", payload: { error: "CHIPS_NOT_READY", ready: ready.ready, total: ready.total, missing: ready.missing, spinner: ready.spinner } };
     } else {
       await waitNoSpinner(input, resolveSendButton(input, pl, p), 8000);
@@ -478,6 +531,10 @@ async function execTask(task) {
       diag.iframes = [...document.querySelectorAll("iframe")].map((f) => ({ src: String(f.src || "").slice(0, 50), vis: !!f.offsetParent, rect: rectOf(f) })).slice(0, 5);
       return { status: "error", payload: { error: "ATTACHMENT_UNSUPPORTED", detail: "file_input не появился за 3 с", diag, dom: { entry: !!firstMatch([pl.entry]), menuitems: items, file_inputs: document.querySelectorAll("input[type=file]").length } } };
     }
+    const preBad = (task.payload.files || []).filter(Boolean)
+      .map((f) => ({ name: f.name, status: localFileStatus(f, pl) }))
+      .filter((a) => a.status !== ATTACH_STATUS.OK);
+    if (preBad.length) return { status: "error", payload: { error: "ATTACH_FAILED", attachments: preBad, diag } };
     const viaCdp = !!input.from;
     let res;
     if (viaCdp) {
@@ -495,10 +552,17 @@ async function execTask(task) {
     const button = resolveSendButton(input, pl, p);
     const ready = await waitChipsReady(names, viaCdp ? (sc && sc.zone) : input, button, 15000);
     const leaf = names[0] ? findLeaf(names[0], viaCdp ? (sc && sc.zone) : input, button) : null;
+    const statuses = ready.statuses || names.map(() => ATTACH_STATUS.OK);
+    const attachments = names.map((n, i) => ({ name: n, status: statuses[i] }));
+    const bad = attachments.filter((a) => a.status !== ATTACH_STATUS.OK);
+    if (bad.length) {
+      for (const a of bad) await removeBadChip(a.name, viaCdp ? (sc && sc.zone) : input, button);
+      return { status: "error", payload: { error: "ATTACH_FAILED", attachments, diag } };
+    }
     if (pl.files_len_untrusted && !ready.allReady) {
       return { status: "error", payload: { error: "ATTACHMENT_UNCONFIRMED", detail: "не все чипы готовы", ready: ready.ready, total: ready.total, missing: ready.missing } };
     }
-    return { status: "ok", payload: { set_ok: !!res && res.ok, chips_ready: ready.ready, total: ready.total, missing: ready.missing, spinner: ready.spinner, leaf: leaf ? selOf(leaf) : null, diag } };
+    return { status: "ok", payload: { set_ok: !!res && res.ok, chips_ready: ready.ready, total: ready.total, missing: ready.missing, spinner: ready.spinner, attachments, leaf: leaf ? selOf(leaf) : null, diag } };
   }
 
   if (cmd === "chip_remove") {

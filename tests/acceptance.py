@@ -92,8 +92,8 @@ def file_api(cmd, body=None):
 
 
 def main():
-    tool = json.loads((ROOT / "tool.json").read_text(encoding="utf-8"))
-    commands = tool["commands"]
+    tool = json.loads((ROOT / "tool.json").read_text(encoding="utf-8-sig"))
+    commands = [(c.get("name") if isinstance(c, dict) else c) for c in tool["commands"]]
 
     emit("=== HTTP ===")
     code, text = http("GET", "/api/status")
@@ -153,8 +153,10 @@ def main():
     check("HTTP POST /api/send bad json -> 400", code == 400, f"code={code}")
 
     emit("=== Файловый API (tool.json commands) ===")
-    check("API schema покрывает tool.json", set(tool["api"]["commands"]) <= {c["cmd"] for c in bridge_api_adapter.API.schema()["commands"]},
-          f"commands={sorted(c['cmd'] for c in bridge_api_adapter.API.schema()['commands'])}")
+    names = set(commands)
+    sset = {c.get("cmd") for c in bridge_api_adapter.API.schema()}
+    check("API schema == tool.json.commands (паритет в обе стороны, Эталон V3 §2)", names == sset,
+          f"declared={sorted(names)}, schema={sorted(sset)}")
     for cmd in tool["api"]["commands"]:
         body = {"reason": "acceptance"} if cmd in ("pause", "resume") else ({"tab_id": tab_id} if cmd == "tab_select" else None)
         file_api(cmd, body)

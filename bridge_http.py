@@ -213,7 +213,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": "ext transport not registered"}, 503)
             else:
                 task = ext_transport.poll((q.get("client_id") or [""])[0], (q.get("tab_id") or [""])[0],
-                                          int((q.get("wait") or [20])[0]), (q.get("op") or [None])[0])
+                                          int((q.get("wait") or [20])[0]), (q.get("op") or [None])[0],
+                                          (q.get("url") or [""])[0])
                 if task is None:
                     self.send_response(204)
                     self._cors()
@@ -221,7 +222,8 @@ class Handler(BaseHTTPRequestHandler):
                 elif isinstance(task, dict) and "error" in task:
                     self._json({"ok": False, "error": task["error"]}, 400)
                 else:
-                    self._json({"ok": True, "task": task})
+                    self._json({"ok": True, "task": task,
+                                "target_domain": bridge_core.target_domain()})
         elif path in ("/app.js", "/ui/app.js"):
             if UI_JS_PATH.exists():
                 self._reply(UI_JS_PATH.read_text(encoding="utf-8"), ctype="application/javascript; charset=utf-8")
