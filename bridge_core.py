@@ -1040,6 +1040,10 @@ def _attach_validate(paths, cfg=None, max_bytes_override=None, allow_split=True)
                 else:
                     split.append({"path": f, "parts": parts, "bytes": len(blob)})
                     out.extend(parts)
+            else:
+                # фикс (находка ревьювера): нетекстовый файл > max_bytes не молча выпадает,
+                # идёт сырым без нарезки — как бинарники в test_attach_split
+                out.append(f)
         else:
             out.append(f)
     if len(out) > max_files:

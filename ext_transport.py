@@ -125,6 +125,11 @@ def _prune_tasks_locked(max_age=TASKS_TTL):
                 and now - float(task.get("created_ts", now)) > max_age:
             TASKS.pop(tid, None)
             EVENTS.pop(tid, None)
+            # фикс (находка ревьювера): снимается и PENDING[tab], иначе poll (:287)/enqueue (:173)
+            # читают TASKS[pruned_tid] -> KeyError
+            tab = task.get("tab_id")
+            if PENDING.get(tab) == tid:
+                PENDING.pop(tab, None)
 
 
 def prune_seen(max_age=180):
