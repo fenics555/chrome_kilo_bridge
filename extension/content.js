@@ -1,4 +1,8 @@
 "use strict";
+if (window.__kbContentInstance) {
+  console.log("[kb] dup instance skip");
+} else {
+  window.__kbContentInstance = true;
 // Kilo Bridge MV3 — content script (ISOLATED, оркестратор).
 // Единый источник правил — selectors.json (fetch через chrome.runtime.getURL).
 // Файловые операции выполняются в MAIN (main_inject.js), trusted-события — через debugger в background.
@@ -684,7 +688,12 @@ async function execTask(task) {
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "task") {
-    execTask(msg.task).then(sendResponse);
+    const t = msg.task;
+    if (t && t.state === "stale_after_reload") {
+      sendResponse({ ok: false, error: "STALE_TASK", task_id: t.task_id });
+      return true;
+    }
+    execTask(t).then(sendResponse);
     return true;
   }
 });
@@ -709,10 +718,11 @@ async function pollLoop() {
 (async () => {
   try {
     const r = await chrome.runtime.sendMessage({ op: "poll", resume: true });
-    if (r && r.task) {
+    if (r && r.task && r.task.state !== "stale_after_reload") {
       const res = await execTask(r.task);
       await chrome.runtime.sendMessage({ op: "result", task_id: r.task.task_id, status: res.status, payload: res.payload });
     }
     pollLoop();
   } catch (e) { /* background недоступен */ }
 })();
+}

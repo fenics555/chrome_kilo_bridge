@@ -172,9 +172,18 @@ async function deliver(task) {
     const res = await chrome.tabs.sendMessage(tabId, { type: "task", task: task });
     return await report(task.task_id, (res && res.status) || "ok", res && res.payload);
   } catch (e) {
-    // content.js не внедрён (страница открыта до расширения) — внедряем и повторяем
+    const key = "kb_injected:" + tabId;
+    let injected = false;
+    try {
+      const st = await chrome.storage.session.get(key);
+      injected = !!st[key];
+    } catch (e1) { /* session storage недоступна */ }
+    if (injected) {
+      return await report(task.task_id, "error", { error: "content unreachable: " + String(e && e.message) });
+    }
     try {
       await chrome.scripting.executeScript({ target: { tabId: tabId }, files: ["content.js"] });
+      try { await chrome.storage.session.set({ [key]: 1 }); } catch (e1) { /* session storage недоступна */ }
       await new Promise((r) => setTimeout(r, 400));
       const res2 = await chrome.tabs.sendMessage(tabId, { type: "task", task: task });
       return await report(task.task_id, (res2 && res2.status) || "ok", res2 && res2.payload);
@@ -331,7 +340,11 @@ async function mainLoop() {
     const resp = await apiPoll(null, pollTab, WAIT, pollUrl);
     const task = resp && resp.task;
     console.log("[kb] poll done", !!task);
-    if (task) await deliver(task);
+    if (task) {
+      try { await chrome.storage.session.set({ kb_last_inflight: { tab_id: pollTab, task_id: task.task_id } }); } catch (e) {}
+      await deliver(task);
+      try { await chrome.storage.session.set({ kb_last_inflight: null }); } catch (e) {}
+    }
   } catch (e) {
     const msg = String((e && e.message) || e);
     console.error("[kb] poll error", msg);
@@ -339,6 +352,18 @@ async function mainLoop() {
   } finally {
     setTimeout(() => mainLoop(), 5000);
   }
+}
+
+async function resumeLast() {
+  try {
+    const st = await chrome.storage.session.get("kb_last_inflight");
+    const last = st.kb_last_inflight;
+    if (!last || !last.tab_id || !last.task_id) return;
+    try { await chrome.storage.session.set({ kb_last_inflight: null }); } catch (e) {}
+    const resp = await apiPoll("resume", Number(last.tab_id), 1, "");
+    const task = resp && resp.task;
+    if (task && task.task_id === last.task_id && task.state !== "stale_after_reload") await deliver(task);
+  } catch (e) { /* пульт или storage недоступны */ }
 }
 
 // Пульс SW: alarm 0.5 мин + Port на время активной задачи (offscreen SW не держит).
@@ -349,4 +374,5 @@ chrome.runtime.onInstalled.addListener(() => { mainLoop(); });
 chrome.runtime.onConnect.addListener((port) => {
   port.onDisconnect.addListener(() => { mainLoop(); });
 });
+resumeLast();
 mainLoop();

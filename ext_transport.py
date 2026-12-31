@@ -67,10 +67,18 @@ def _seen(tab, client_id, url=None):
     return t
 
 
+def _require_target_domain():
+    """Единый источник require_target_domain (policy.yaml, как в _target_check)."""
+    pol, src = bridge_core.load_policy()
+    if src == "loaded":
+        return bool(pol.get("require_target_domain", True))
+    return bool(bridge_core.load_config().get("require_target_domain", True))
+
+
 def _target_check(tab):
     """URL-гейт B1: фактический URL вкладки против target_domain (policy.yaml). Возвращает actual_url при несовпадении."""
-    cfg = bridge_core.load_config()
-    if not cfg.get("require_target_domain", True):
+    require = _require_target_domain()
+    if not require:
         return None
     dom = bridge_core.target_domain()
     url = str((SEEN.get(str(tab or "")) or {}).get("url") or "")
@@ -96,15 +104,26 @@ def enqueue(cmd, tab_id, payload=None, timeout=DEFAULT_TIMEOUT):
     tab = str(tab_id or "")
     if not tab:
         return {"cmd": cmd, "error": "NO TAB SELECTED — укажи ext tab_id из /api/tabs"}
+    if tab not in SEEN:
+        bridge_core.soft_log("ext_result", "timeout=false error=PULT_UNAVAILABLE tab=" + tab)
+        return {"cmd": cmd, "error": "PULT_UNAVAILABLE", "detail": "клиент ext ни разу не поллил (offline)"}
     actual = _target_check(tab)
     if actual is not None:
         bridge_core.soft_log("target_guard", f"WRONG_TARGET_TAB tab={tab} actual_url={actual or '-'} expected={bridge_core.target_domain()}")
+        if not actual:
+            return {"cmd": cmd, "error": "TARGET_UNVERIFIED", "detail": "пустой URL вкладки", "tab_id": tab}
         return {"cmd": cmd, "error": "WRONG_TARGET_TAB", "actual_url": actual,
                 "expected_domain": bridge_core.target_domain(), "tab_id": tab}
+    digest = None
+    ptext = (payload or {}).get("text")
+    if ptext:
+        digest = hashlib.sha256(str(ptext).encode("utf-8")).hexdigest()
+        dup = bridge_core.recent_sent_sha(digest, tab_id=tab)
+        if dup:
+            bridge_core.soft_log("ext_result", f"duplicate=true pre-journal sha={digest[:12]} tab={tab}")
+            return {"cmd": cmd, "error": "DUPLICATE_SEND", "sha256": digest,
+                    "note": "дедуп по sha256 в журнале (до записи)", "journal_time": dup.get("time_created"), "tab_id": tab}
     with _LOCK:
-        if tab not in SEEN:
-            bridge_core.soft_log("ext_result", "timeout=false error=PULT_UNAVAILABLE tab=" + tab)
-            return {"cmd": cmd, "error": "PULT_UNAVAILABLE", "detail": "клиент ext ни разу не поллил (offline)"}
         prev = PENDING.get(tab)
         if prev:
             st = TASKS[prev]["state"]
@@ -120,14 +139,22 @@ def enqueue(cmd, tab_id, payload=None, timeout=DEFAULT_TIMEOUT):
         PENDING[tab] = task["task_id"]
         ev = EVENTS.setdefault(task["task_id"], threading.Event())
         TAB_EVENTS.setdefault(tab, threading.Event()).set()
-    bridge_core.journal_append({"event": f"ext_{cmd}", "ext_tab_id": tab,
-                                "task_id": task["task_id"], "cmd": cmd,
-                                "detail": json.dumps(task["payload"], ensure_ascii=False)[:200]})
+    entry = {"event": f"ext_{cmd}", "ext_tab_id": tab,
+             "task_id": task["task_id"], "cmd": cmd,
+             "detail": json.dumps(task["payload"], ensure_ascii=False)[:200]}
+    if digest:
+        entry["sha"] = digest
+    bridge_core.journal_append(entry)
     op = "ext_attach" if cmd == "attach_file" else "ext_result"
     lim = ATTACH_DEADLINE if cmd == "attach_file" else EXT_DEADLINE
     wait_s = min(float(timeout), lim) if timeout else lim
     if not ev.wait(wait_s):
         bridge_core.soft_log(op, f"task_failed:ext_timeout task={task['task_id']}")
+        with _LOCK:
+            if TASKS[task["task_id"]]["state"] in ("pending", "inflight"):
+                TASKS[task["task_id"]]["state"] = "failed"
+            PENDING.pop(tab, None)
+            TAB_EVENTS.pop(tab, None)
         task["result"] = {"status": "error", "payload": {"error": "EXT_TIMEOUT", "detail": "lease deadline"}}
         return {"cmd": cmd, "error": "EXT_TIMEOUT", "timeout": True, "task_id": task["task_id"]}
     bridge_core.soft_log(op, "timeout=false task=" + task["task_id"] + " state=" + TASKS[task["task_id"]]["state"])
@@ -156,52 +183,73 @@ def poll(client_id, tab_id, wait=MAX_WAIT, op=None, url=None):
             return {"error": "TOO_MANY_POLLS", "limit": max_polls()}
         POLLS_ACTIVE += 1
     try:
-        tid = PENDING.get(tab)
-        if tid:
-            task = TASKS[tid]
-            if task.get("lease_deadline") and time.monotonic() > task["lease_deadline"]:
-                bridge_core.soft_log("ext_poll", f"lease_expired task={task['task_id']} tab={tab}")
-                return {"error": "LEASE_EXPIRED", "task_id": task["task_id"]}
-            if task["state"] == "stale_after_reload":
-                if op == "resume":
-                    return task
-                return {"error": "STALE_TASK", "task_id": task["task_id"]}
-            if op == "resume" and task["state"] == "inflight":
-                task["state"] = "stale_after_reload"
-            elif task["state"] == "pending":
-                task["state"] = "inflight"
-            return task
-        if not TAB_EVENTS.setdefault(tab, threading.Event()).wait(w):
+        with _LOCK:
+            tid = PENDING.get(tab)
+            if tid:
+                task = TASKS[tid]
+                if task.get("lease_deadline") and time.monotonic() > task["lease_deadline"]:
+                    task["state"] = "failed"
+                    PENDING.pop(tab, None)
+                    bridge_core.soft_log("ext_poll", f"lease_expired task={task['task_id']} tab={tab}")
+                    return {"error": "LEASE_EXPIRED", "task_id": task["task_id"]}
+                if task["state"] == "stale_after_reload":
+                    if op == "resume":
+                        return task
+                    return {"error": "STALE_TASK", "task_id": task["task_id"]}
+                if op == "resume" and task["state"] == "inflight":
+                    task["state"] = "stale_after_reload"
+                elif task["state"] == "pending":
+                    task["state"] = "inflight"
+                TAB_EVENTS.pop(tab, None)
+                return task
+            ev = TAB_EVENTS.setdefault(tab, threading.Event())
+        if not ev.wait(w):
             bridge_core.soft_log("ext_poll", f"204 tab={tab} wait={w}")
             return None
-        tid = PENDING.get(tab)
-        if not tid:
-            bridge_core.soft_log("ext_poll", f"204 tab={tab}")
-            return None
-        task = TASKS[tid]
-        if task.get("lease_deadline") and time.monotonic() > task["lease_deadline"]:
-            bridge_core.soft_log("ext_poll", f"lease_expired task={task['task_id']} tab={tab}")
-            return {"error": "LEASE_EXPIRED", "task_id": task["task_id"]}
-        if task["state"] == "pending":
-            task["state"] = "inflight"
-        bridge_core.soft_log("ext_poll", f"task={task['task_id']} tab={tab}")
-        return task
+        with _LOCK:
+            tid = PENDING.get(tab)
+            if not tid:
+                bridge_core.soft_log("ext_poll", f"204 tab={tab}")
+                return None
+            task = TASKS[tid]
+            if task.get("lease_deadline") and time.monotonic() > task["lease_deadline"]:
+                task["state"] = "failed"
+                PENDING.pop(tab, None)
+                bridge_core.soft_log("ext_poll", f"lease_expired task={task['task_id']} tab={tab}")
+                return {"error": "LEASE_EXPIRED", "task_id": task["task_id"]}
+            if task["state"] == "pending":
+                task["state"] = "inflight"
+            TAB_EVENTS.pop(tab, None)
+            bridge_core.soft_log("ext_poll", f"task={task['task_id']} tab={tab}")
+            return task
     finally:
         with _LOCK:
             POLLS_ACTIVE -= 1
 
 
 def submit_result(task_id, status, payload=None):
-    task = TASKS.get(str(task_id or ""))
-    if task is None:
-        return {"error": "UNKNOWN_TASK", "task_id": task_id}
-    if task["state"] == "done":
+    with _LOCK:
+        task = TASKS.get(str(task_id or ""))
+        if task is None:
+            return {"error": "UNKNOWN_TASK", "task_id": task_id}
+        branch = task["state"]
+        if branch == "done":
+            pass
+        elif branch == "stale_after_reload":
+            PENDING.pop(task["tab_id"], None)
+            TAB_EVENTS.pop(task["tab_id"], None)
+        else:
+            task["state"] = "done"
+            task["result"] = {"status": str(status or ""), "payload": payload}
+            PENDING.pop(task["tab_id"], None)
+            TAB_EVENTS.pop(task["tab_id"], None)
+            EVENTS.setdefault(task["task_id"], threading.Event()).set()
+    if branch == "done":
         bridge_core.soft_log("ext_result", f"duplicate=true task={task['task_id']}")
         return {"ok": True, "duplicate": True}
-    if task["state"] == "stale_after_reload":
+    if branch == "stale_after_reload":
+        bridge_core.soft_log("ext_result", f"stale=true tab_unblocked task={task['task_id']}")
         return {"error": "STALE_TASK", "detail": "повторная отправка запрещена (F5 без генерации)"}
-    task["state"] = "done"
-    task["result"] = {"status": str(status or ""), "payload": payload}
     if isinstance(payload, dict) and payload.get("chat_state"):
         bridge_core.record_chat_state(task["tab_id"], payload.get("chat_state"),
                                       payload.get("message_count"))
@@ -209,8 +257,6 @@ def submit_result(task_id, status, payload=None):
         bridge_core.soft_log("ext_result", f"task_failed:ext_timeout task={task['task_id']}")
     elif isinstance(payload, dict) and payload.get("error"):
         bridge_core.soft_log("ext_result", f"error={payload['error']} task={task['task_id']}")
-    PENDING.pop(task["tab_id"], None)
-    EVENTS.setdefault(task["task_id"], threading.Event()).set()
     bridge_core.soft_log("ext_result", f"ok task={task['task_id']} status={status}")
     return {"ok": True, "task_id": task["task_id"], "state": "done"}
 
@@ -220,7 +266,7 @@ def ext_transport(cmd, **kw):
         sel = bridge_core.get_state().get("selected_tab")
         prune_seen()
         dom = bridge_core.target_domain()
-        require = bool(bridge_core.load_config().get("require_target_domain", True))
+        require = _require_target_domain()
         tabs = [{"tab_id": t, "client_id": r["client_id"], "last_poll": r["last_poll"],
                  "actual_url": str(r.get("url") or ""),
                  "target_ok": (not require) or dom in str(r.get("url") or "").lower()}

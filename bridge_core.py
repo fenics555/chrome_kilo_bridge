@@ -450,9 +450,9 @@ def recent_sent_sha(digest, window_seconds=300, tab_id=None):
         return None
     cutoff = datetime.now(timezone.utc) - timedelta(seconds=int(window_seconds))
     for rec in reversed(journal_read(200)):
-        if rec.get("sha") != digest or rec.get("event") not in ("send", "attach"):
+        if rec.get("sha") != digest or rec.get("event") not in ("send", "attach", "ext_send"):
             continue
-        if tab_id and rec.get("tab_id") != tab_id:
+        if tab_id and str(rec.get("tab_id") or "") != str(tab_id) and str(rec.get("ext_tab_id") or "") != str(tab_id):
             continue
         try:
             if datetime.fromisoformat(rec.get("time_created")) >= cutoff:
@@ -1127,13 +1127,17 @@ def target_guard():
     dom = target_domain()
     sel = str(get_state().get("selected_tab") or "")
     try:
-        tabs = _tabs_unwrap(cmd_tab_list())
+        if cfg.get("transport_mode") == "ext" and "ext" in _TRANSPORTS:
+            res = _TRANSPORTS["ext"]("tabs")
+        else:
+            res = cmd_tab_list()
+        tabs = _tabs_unwrap(res)
     except Exception as e:  # noqa: BLE001
         return {"cmd": "send", "error": "TARGET_TAB_UNVERIFIED", "detail": str(e)[:160]}
     url = ""
     for tb in tabs:
         if str(tb.get("tab_id")) == sel:
-            url = str(tb.get("url") or "")
+            url = str(tb.get("url") or tb.get("actual_url") or "")
             break
     if dom in url.lower():
         return None
