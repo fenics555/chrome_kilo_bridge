@@ -81,8 +81,9 @@ POST_ROUTES = {"send": "send", "read": "read", "send_file": "send_file", "send_f
                  "exec": "exec",
                   "daemon/start": "daemon", "daemon/stop": "daemon",
                    "send_attach_wait": "send_attach_wait",
-                   "schema": "schema", "ping": "ping",
-                   "ext_version": "ext_version"}
+                    "schema": "schema", "ping": "ping",
+                    "ext_version": "ext_version",
+                    "version": "version", "build_info": "build_info"}
 
 
 def build_kwargs(cmd, seg, body):

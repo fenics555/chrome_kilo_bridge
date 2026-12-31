@@ -8,8 +8,8 @@
     "extension/manifest.json": "1e38759e79b6224d6ed35f4ca35fecaf49d908c6a824998aab873ee6067df69e"
   },
   "ext_build": "866a8797cc1e",
-  "git_commit": "b2c374286a398ccad8e262094244d7a3a38c275d",
+  "git_commit": "f2867a2845e8c428b75b4661a6899090f9ddba2b",
   "git_branch": "main",
   "git_dirty": true,
-  "build": "2026-12-31T14:39:14.769692+00:00"
+  "build": "2026-12-31T14:55:26.025384+00:00"
 }

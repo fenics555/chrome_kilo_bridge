@@ -42,6 +42,13 @@ def git_field(args, base=None):
     return ""
 
 
+def git_dirty(base=None):
+    """porcelain без build.json: build.json сам не делает dirty; dirty = другие трекнутые файлы."""
+    raw = git_field(["status", "--porcelain"], base)
+    return any((line.split(" ", 1)[1] if " " in line else "") != "build.json"
+               for line in raw.splitlines())
+
+
 def build_object(base=None, timestamp=None):
     base = Path(base) if base else ROOT
     try:
@@ -55,7 +62,7 @@ def build_object(base=None, timestamp=None):
         "ext_build": ext_build(base),
         "git_commit": git_field(["rev-parse", "HEAD"], base) or "unknown",
         "git_branch": git_field(["branch", "--show-current"], base) or "unknown",
-        "git_dirty": bool(git_field(["status", "--porcelain"], base)),
+        "git_dirty": git_dirty(base),
         "build": timestamp or datetime.now(timezone.utc).isoformat(),
     }
 
