@@ -83,7 +83,8 @@ POST_ROUTES = {"send": "send", "read": "read", "send_file": "send_file", "send_f
                    "send_attach_wait": "send_attach_wait",
                     "schema": "schema", "ping": "ping",
                     "ext_version": "ext_version",
-                    "version": "version", "build_info": "build_info"}
+                     "version": "version", "build_info": "build_info",
+                     "probe": "probe"}
 
 
 def build_kwargs(cmd, seg, body):
@@ -152,6 +153,24 @@ def build_kwargs(cmd, seg, body):
 
 def api_tabs():
     return safe_run("tabs")
+
+
+def probe_read(body):
+    # POST /api/probe: существующий read-дизпетч (bridge_core.run("read") -> ext read_stabilized/
+    # enqueue) по выбранной вкладке, без файла api\in, без apply:true. Вариант sync: read-путь
+    # блокирующий (ждёт Event до submit_result), поэтому chat_state_ts здесь уже свежий —
+    # записан record_chat_state в submit_result. Новый транспорт не изобретается.
+    tab = str(body.get("tab_id") or "") or str(bridge_core.get_state().get("selected_tab") or "")
+    res = safe_run("read", tab=tab)
+    st = bridge_core.get_state()
+    out = {"ok": "error" not in res,
+           "chat_state": st.get("chat_state"),
+           "chat_state_ts": st.get("chat_state_ts")}
+    if res.get("task_id"):
+        out["task_id"] = res["task_id"]
+    if res.get("error"):
+        out["error"] = res["error"]
+    return out
 
 
 SERVICE_HANDLES = {"schema", "ping"}
@@ -291,7 +310,7 @@ class Handler(BaseHTTPRequestHandler):
         if cmd == "ext_version":
             self._json({"ext_build": compute_ext_build(), "ts": EXT_BUILD_TS or bridge_core.utcnow()})
             return
-        if cmd not in bridge_core.COMMANDS and cmd not in SERVICE_HANDLES:
+        if cmd not in bridge_core.COMMANDS and cmd not in SERVICE_HANDLES and cmd != "probe":
             self._json({"ok": False, "error": f"unknown endpoint: {path}",
                         "commands": sorted(bridge_core.COMMANDS)}, 404)
             return
@@ -310,6 +329,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if cmd == "send_files" and not (body.get("paths") or body.get("path")):
             self._json({"ok": False, "error": 'нужен JSON body {"paths":[...]}'}, 400)
+            return
+        if cmd == "probe":
+            self._json(probe_read(body))
             return
         if cmd in SERVICE_HANDLES:
             self._res(service_run(cmd, body))

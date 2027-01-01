@@ -182,6 +182,7 @@ DEFAULT_STATE = {
     "last_sent_hash": None,
     "last_answer_sha": None,
     "selected_tab": None,
+    "chat_state_ts": None,
 }
 if __name__ == "__main__":
     sys.modules.setdefault("bridge_core", sys.modules[__name__])
@@ -394,6 +395,7 @@ def record_chat_state(tab_id, chat_state, message_count=None):
         except (TypeError, ValueError):
             pass
     st["chat_state_tab"] = str(tab_id or "")
+    st["chat_state_ts"] = utcnow()
     save_state(st)
     return st
 
@@ -729,6 +731,7 @@ def cmd_status(**kw):
         "transports": sorted(_TRANSPORTS),
         "policy": policy_status(),
         "target_domain": target_domain(),
+        "chat_state_ts": st.get("chat_state_ts"),
         "health": health_object(),
         "paths": {"config": str(CONFIG_PATH), "state": str(STATE_PATH), "journal": str(JOURNAL_PATH), "logs": str(rlog_path())},
     }
