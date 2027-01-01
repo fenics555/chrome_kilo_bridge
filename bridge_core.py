@@ -1243,10 +1243,14 @@ def cmd_exec(action="", selector="", key="", timeout_ms=3000, intercept_chooser=
 
 def cmd_version(**kw):
     bi = build_info()
+    version = bridge_version()
+    ext_b = bi.get("ext_build") or "unknown"
+    commit = bi.get("git_commit") or "unknown"
     return {"cmd": "version", "tool": TOOL_ID,
-            "bridge_version": bridge_version(), "ext_version": ext_version(),
+            "bridge_version": version, "ext_version": ext_version(),
             "ext_build": bi.get("ext_build") or "", "build": bi.get("build") or "",
-            "git_commit": bi.get("git_commit") or "unknown", "git_dirty": bool(bi.get("git_dirty"))}
+            "git_commit": bi.get("git_commit") or "unknown", "git_dirty": bool(bi.get("git_dirty")),
+            "version_full": "%s+ext.%s.git.%s" % (version, ext_b, commit)}
 
 
 def cmd_build_info(**kw):

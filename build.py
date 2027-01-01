@@ -56,6 +56,39 @@ def sync_manifest_version(base=None):
     return version
 
 
+def read_prev_build(base=None):
+    """Прошлый build.json — база для VERSION_STALE; нет/битый -> {} (не падать)."""
+    base = Path(base) if base else ROOT
+    try:
+        obj = json.loads((base / BUILD_PATH.name).read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):  # noqa: BLE001
+        return {}
+    return obj if isinstance(obj, dict) else {}
+
+
+def version_stale(prev, obj):
+    """VERSION_STALE: VERSION относительно прошлого build.json не изменился,
+    но sha трекнутых файлов изменились -> warn-поле. Первый build / без расхождения -> None."""
+    if not isinstance(prev, dict) or not prev:
+        return None
+    if str(prev.get("version") or "") != str(obj.get("version") or ""):
+        return None
+    recorded = prev.get("files") or {}
+    changed = sorted(rel for rel, digest in (obj.get("files") or {}).items()
+                     if str(recorded.get(rel) or "") != digest)
+    if not changed:
+        return None
+    return {"marker": "VERSION_STALE", "version": obj.get("version"), "changed": changed}
+
+
+def stale_warn_line(stale):
+    """Warn-строка в лог сборки (маркер VERSION_STALE)."""
+    if not stale:
+        return ""
+    return "warn VERSION_STALE: version=%s не изменён относительно прошлого build.json, " \
+           "sha изменились: %s" % (stale.get("version"), ", ".join(stale.get("changed") or []))
+
+
 def git_field(args, base=None):
     try:
         p = subprocess.run(["git"] + list(args), cwd=str(base or ROOT),
@@ -81,7 +114,7 @@ def build_object(base=None, timestamp=None):
     except (OSError, UnicodeError):  # noqa: BLE001
         version = "unknown"
     files = {rel: sha_file(base / rel) for rel in TRACKED}
-    return {
+    obj = {
         "version": version or "unknown",
         "files": files,
         "ext_build": ext_build(base),
@@ -90,6 +123,10 @@ def build_object(base=None, timestamp=None):
         "git_dirty": git_dirty(base),
         "build": timestamp or datetime.now(timezone.utc).isoformat(),
     }
+    stale = version_stale(read_prev_build(base), obj)
+    if stale:
+        obj["VERSION_STALE"] = stale
+    return obj
 
 
 def write_build(obj, base=None):
@@ -108,6 +145,9 @@ def main(argv=None):
     print("build.json: version=%s ext_version=%s ext_build=%s git=%s dirty=%s files=%d -> %s"
           % (obj["version"], ext_ver, obj["ext_build"], obj["git_commit"][:7] or "unknown",
              str(obj["git_dirty"]).lower(), len(obj["files"]), out))
+    stale = obj.get("VERSION_STALE")
+    if stale:
+        print(stale_warn_line(stale))
     return 0
 
 
