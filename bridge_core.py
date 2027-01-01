@@ -380,13 +380,14 @@ def target_domain():
 
 
 def record_chat_state(tab_id, chat_state, message_count=None):
-    """chat_state — объект {state, message_count} (контент-скрипт) или строка."""
+    """chat_state — объект {state, message_count} (контент-скрипт) или строка.
+    null/пусто = UNKNOWN (NULL_GATE): пишется None + ts, читается как unknown, не ready."""
     if isinstance(chat_state, dict):
-        state_val = str(chat_state.get("state") or "")
+        state_val = str(chat_state.get("state") or "").strip() or None
         if message_count is None:
             message_count = chat_state.get("message_count")
     else:
-        state_val = str(chat_state or "")
+        state_val = str(chat_state).strip() if chat_state else None
     st = get_state()
     st["chat_state"] = state_val
     if message_count is not None:
@@ -1303,6 +1304,17 @@ def target_guard():
             "detail": "selected_tab=%s url=%s expected=%s" % (sel, url, dom),
             "actual_url": url, "selected_tab": sel, "tabs": tabs}
 
+def chat_state_gate(cmd):
+    """null-гейт (маркер NULL_GATE): chat_state=None/пусто = UNKNOWN, не ready.
+    Send-путь отвергается; read не блокируется. Код в стиле TARGET_TAB_UNVERIFIED."""
+    st = get_state()
+    chat = st.get("chat_state")
+    if chat is None or not str(chat).strip() or str(chat).strip().lower() == "unknown":
+        return {"cmd": cmd, "error": "CHAT_STATE_UNKNOWN",
+                "detail": "chat_state=null (UNKNOWN) — send отвергнут, read не блокируется",
+                "chat_state": None, "chat_state_ts": st.get("chat_state_ts")}
+    return None
+
 def run(cmd, **kw):
     capability = kw.pop("capability", None)
     if capability:
@@ -1311,6 +1323,10 @@ def run(cmd, **kw):
             return verdict
     if cmd in ("send", "send_files", "send_attach_wait"):
         g = target_guard()
+        if g:
+            return g
+    if cmd in ("send", "send_file", "send_files", "send_attach_wait"):
+        g = chat_state_gate(cmd)  # NULL_GATE: UNKNOWN -> отказ send
         if g:
             return g
     if cmd in ("send", "read", "attach_file"):

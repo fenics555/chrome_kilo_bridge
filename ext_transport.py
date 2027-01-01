@@ -350,6 +350,11 @@ def submit_result(task_id, status, payload=None):
             task["result"] = {"status": str(status or ""), "payload": payload}
             PENDING.pop(task["tab_id"], None)
             TAB_EVENTS.pop(task["tab_id"], None)
+            # PROBE_ORDER: свежесть chat_state ДО EVENTS.set() (иначе probe видит stale ts);
+            # null/отсутствие chat_state тоже пишется (null+ts), а не только truthy.
+            if isinstance(payload, dict):
+                bridge_core.record_chat_state(task["tab_id"], payload.get("chat_state"),
+                                              payload.get("message_count"))
             EVENTS.setdefault(task["task_id"], threading.Event()).set()
     if branch == "done":
         bridge_core.soft_log("ext_result", f"duplicate=true task={task['task_id']}")
@@ -357,9 +362,6 @@ def submit_result(task_id, status, payload=None):
     if branch == "stale_after_reload":
         bridge_core.soft_log("ext_result", f"stale=true tab_unblocked task={task['task_id']}")
         return {"error": "STALE_TASK", "detail": "повторная отправка запрещена (F5 без генерации)"}
-    if isinstance(payload, dict) and payload.get("chat_state"):
-        bridge_core.record_chat_state(task["tab_id"], payload.get("chat_state"),
-                                      payload.get("message_count"))
     if isinstance(payload, dict) and payload.get("error") == "ext_timeout":
         bridge_core.soft_log("ext_result", f"task_failed:ext_timeout task={task['task_id']}")
     elif isinstance(payload, dict) and payload.get("error"):

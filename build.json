@@ -1,15 +1,23 @@
 {
-  "version": "2.0.0",
+  "version": "2.1.0",
   "files": {
-    "bridge_core.py": "97ca15d42201b584bfc8684712d00c7f7eba37b7d9c540724301bf0603d034bc",
-    "ext_transport.py": "44ed8b7a23144753ae3c9bf3d775e4a2118a51c323122318b53e801afaafd943",
-    "extension/background.js": "e609a5a84fd89b8cfecc8b89b4079992c27e8f2a484f1961316c8c5da8c8094f",
+    "bridge_core.py": "0544752607a37dbedc65fb8c99cef0ac15cce9f0dcfb773676a74489a154cc8e",
+    "ext_transport.py": "176fa736c5ae00df57762d762cab47864c47ccf4c6139e0a9f5292798442e61b",
+    "extension/background.js": "8948dbb53c26c12829d44628ea746212d1cdd36072ef67ca0a9360bf8fb4ff5b",
     "extension/content.js": "29b2b12f9d9ae9b05c3a4641b685eb8f090b496669e7263af4d40a06348ee506",
-    "extension/manifest.json": "1e38759e79b6224d6ed35f4ca35fecaf49d908c6a824998aab873ee6067df69e"
+    "extension/manifest.json": "bfa5ce1512792187a484bf1a33463fe8c699b1375276e77c2b151c2e5c6650af"
   },
-  "ext_build": "866a8797cc1e",
-  "git_commit": "f2867a2845e8c428b75b4661a6899090f9ddba2b",
+  "ext_build": "f7cc94063178",
+  "git_commit": "ca18f7cbb6ae7d8f2f289c98bd683aaf8474d8c3",
   "git_branch": "main",
   "git_dirty": true,
-  "build": "2026-12-31T14:55:26.025384+00:00"
+  "build": "2027-01-01T09:30:45.440750+00:00",
+  "VERSION_STALE": {
+    "marker": "VERSION_STALE",
+    "version": "2.1.0",
+    "changed": [
+      "bridge_core.py",
+      "ext_transport.py"
+    ]
+  }
 }
