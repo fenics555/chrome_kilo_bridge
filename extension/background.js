@@ -440,6 +440,8 @@ async function mainLoop() {
     try { const tb = pollTab ? await chrome.tabs.get(pollTab) : null; pollUrl = (tb && tb.url) || ""; } catch (e) { }
     console.log("[kb] v1.0.1 poll tab=" + String(pollTab) + " at " + Date.now());
     const resp = await apiPoll(null, pollTab, WAIT, pollUrl);
+    // Fix 1: quiet 204-cycle must recheck pending (recheckPendingBuild was report()-only)
+    await recheckPendingBuild();
     if (loopRecord) {
       loopRecord.last_poll = Date.now();
       try { await chrome.storage.session.set({ kb_mainloop_active: loopRecord }); } catch (e) { }

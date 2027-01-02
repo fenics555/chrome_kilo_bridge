@@ -47,7 +47,7 @@ function fresh() {
     runtime: { reload: () => { log.push("reload"); } },
   };
   const quiet = { log: () => {}, error: (m) => errs.push(String(m)) };
-  const mod = new Function("chrome", "console", body + "\nreturn { extBuildCheck, activeWork, POLLS_INFLIGHT, LEASES };")(chromeMock, quiet);
+  const mod = new Function("chrome", "console", body + "\nreturn { extBuildCheck, activeWork, recheckPendingBuild, POLLS_INFLIGHT, LEASES };")(chromeMock, quiet);
   return { mod, log, errs, L, S, seed: (name, obj) => Object.assign(name === "local" ? L : S, obj) };
 }
 
@@ -87,6 +87,21 @@ function fresh() {
   await f.mod.extBuildCheck("B");
   out.active = { seq: f.log.slice(start3), reloads: f.log.slice(start3).filter((x) => x === "reload").length,
     pending: f.S.kb_reload_pending, baseline: f.L.kb_last_reloaded_build };
+
+  // 5) Fix 1 (quiet 204-cycle): pending -> recheckPendingBuild без activeWork -> reload
+  f = fresh();
+  await f.mod.extBuildCheck("A");
+  f.mod.POLLS_INFLIGHT.add("poll-1");
+  const start5 = f.log.length;
+  await f.mod.extBuildCheck("B");
+  out.defer5 = { seq: f.log.slice(start5), reloads: f.log.slice(start5).filter((x) => x === "reload").length,
+    pending: f.S.kb_reload_pending, baseline: f.L.kb_last_reloaded_build };
+  f.mod.POLLS_INFLIGHT.delete("poll-1");
+  const start5b = f.log.length;
+  await f.mod.recheckPendingBuild();
+  out.recheck5 = { seq: f.log.slice(start5b), reloads: f.log.slice(start5b).filter((x) => x === "reload").length,
+    pending: f.S.kb_reload_pending, baseline: f.L.kb_last_reloaded_build,
+    active: f.mod.activeWork() };
 
   process.stdout.write(JSON.stringify(out));
 })();
@@ -134,6 +149,19 @@ def test_ext_build_baseline_survives_reload():
     assert out["active"]["seq"] == ["session.set:kb_reload_pending"], out["active"]
     assert out["active"]["pending"]["build"] == "B", out["active"]
     assert out["active"]["baseline"] == "A", out["active"]
+
+    # Fix 1: mainLoop must recheck pending right after apiPoll (quiet 204-cycle)
+    i = js.index("await apiPoll(null, pollTab, WAIT, pollUrl);")
+    assert "recheckPendingBuild" in js[i:i + 200], js[i:i + 200]
+
+    # 5) defer -> pending; после снятия inflight recheckPendingBuild -> reload
+    assert out["defer5"]["reloads"] == 0 and out["defer5"]["pending"]["build"] == "B", out["defer5"]
+    assert out["recheck5"]["reloads"] == 1, out["recheck5"]
+    seq5 = out["recheck5"]["seq"]
+    assert seq5.index("local.set:kb_last_reloaded_build") < seq5.index("reload"), out["recheck5"]
+    assert out["recheck5"]["baseline"] == "B", out["recheck5"]
+    assert out["recheck5"]["pending"] is None, out["recheck5"]
+    assert out["recheck5"]["active"] is False, out["recheck5"]
 
 
 if __name__ == "__main__":
