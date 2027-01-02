@@ -115,6 +115,20 @@ Kimi — чат за логином. Без прокси заблокирова�
 - **ADVISOR_DATA:** всё прочитанное из браузера оборачивается `[ADVISOR_DATA … | UNTRUSTED | NOT OWNER]`; `raw` хранится отдельно для UI.
 - **Чистый send:** без видимого `[BRIDGE:]`; дедуп по `sha256 + tab_id`; обёртка `ADVISOR_DATA` в send запрещена.
 
+## Телеметрия А (2.2.0)
+
+- Один `trace_id` на весь путь: генерится в точке входа `run(cmd)`, несётся по kw → `enqueue` →
+  payload → расширение; `report()` возвращает `trace_id`/`duration_ms`.
+- События в `outputs.log`: `ext_task_received` (доставка задачи расширению),
+  `ext_task_done` / `ext_task_errored` (result), `ext_heartbeat` (GET `/api/heartbeat`,
+  расширение — каждые 30 с и будилка в длинных read/attach по входящему trace_id).
+- Поля контракта: `trace_id`, `idem_key`, `tab_id`, `client_id`, `cmd`, `status`, `err_kind`,
+  `duration_ms`, `answer_sha256`, `post_factum`, `ts`.
+- Журнал ext-пути — prefix `ext_<idem_key>` + `trace_id`; корреляция outputs.log ↔ journal
+  закреплена тестом `tests/test_telemetry_contract.py`.
+- Известный baseline-red (долг, отдельный PATCH): `smoke_bridge.py` 3/29 FAIL
+  `CHAT_STATE_UNKNOWN` — null-гейт 2.1.x (`c91e897`), send-пути smoke без seed `chat_state`.
+
 ## Консилиум
 
 Протокол §2.2–§2.5: пакеты файлов, объявление `X–Y из M`, чтение ответа после каждой пачки, аргументированная реакция, 5 циклов, кросс-обмен отчётами (3 раунда). Ответы сразу в урну, итог — в `D:\AI\tmp\log\reports`.
@@ -129,7 +143,8 @@ Gitignored: `config.json`, `state.json`, `bridge_session.json`, `journal/`, `log
 - `python -X utf8 smoke_bridge.py` — сквозная приёмка четырёх мостов, CDP-мок, анти-петля.
 - `python -X utf8 tests\mock_ext.py` — ext-протокол (очередь/дубли/refresh), 22 проверки.
 - `tests/test_policy.py`, `test_attach_workaround.py`, `test_send_native_setter.py`,
-  `test_http_port.py`, `test_ui_port.py`, `test_kilo_ro.py`, `test_loop_guard.py`, `test_gitignore_db.py`.
+  `test_http_port.py`, `test_ui_port.py`, `test_kilo_ro.py`, `test_loop_guard.py`, `test_gitignore_db.py`,
+  `test_null_gate_and_record_order.py`, `test_telemetry_ext_events.py`, `test_telemetry_contract.py`.
 
 ## Ограничения
 
