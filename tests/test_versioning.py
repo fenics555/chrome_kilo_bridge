@@ -131,9 +131,24 @@ def test_version_stale_and_version_full():
     assert re.match(r"^[0-9A-Za-z.-]+\+[0-9A-Za-z.-]+$", full), full
 
 
+def test_version_get_alias():
+    """Fix 3 GET-алиас: GET /api/version -> тот же payload, что POST (тот же handler
+    safe_run("version")); 404 остаётся только для unknown endpoint (acceptance.py:143)."""
+    src = (ROOT / "bridge_http.py").read_text(encoding="utf-8")
+    get_block = src[src.index("def _handle_get"):src.index("def do_POST")]
+    assert 'elif path == "/api/version"' in get_block, get_block
+    assert 'self._res(safe_run("version"))' in get_block, get_block
+    # POST-путь ведёт к тому же handler: mapping cmd "version" в POST_ROUTES
+    assert '"version": "version"' in src.replace("\n", " "), src
+    # payload GET == payload POST == результат того же safe_run("version")
+    payload = bridge_core.cmd_version()
+    assert payload.get("cmd") == "version" and payload.get("bridge_version") == EXPECTED_VERSION, payload
+
+
 if __name__ == "__main__":
     for fn in [test_build_idempotent_except_timestamp, test_build_json_sha_matches_files,
                test_build_drift_detected, test_manifest_version_synced_to_version,
-               test_version_command_dry, test_version_stale_and_version_full]:
+               test_version_command_dry, test_version_stale_and_version_full,
+               test_version_get_alias]:
         fn()
         print("ok", fn.__name__)

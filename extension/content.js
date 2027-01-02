@@ -59,20 +59,25 @@ function localFileStatus(f, pl) {
 // chat_state телеметрия (IETF health): существующие read_selectors + аккуратные эвристики.
 function chatState() {
   const rules = SEL.chat_state_rules || {};
-  const text = String((document.body && document.body.innerText) || "").toLowerCase();
   const kw = (arr, src) => Array.isArray(arr) && arr.some((w) => String(src || "").includes(String(w).toLowerCase()));
   // kw-скан квоты — только по баннеру (SEL.quota_container): баннера нет → квота не определяется,
   // слова в тексте сообщений боя не дают quota_exceeded.
   const qc = Array.isArray(SEL.quota_container) ? SEL.quota_container : [SEL.quota_container];
   const qbanner = qc.map((s) => s && document.querySelector(s)).find(Boolean) || null;
   const qtext = qbanner ? String(qbanner.innerText || "").toLowerCase() : "";
+  // Fix A: kw-скан captcha/network — только по SEL.error_container (кандидатные селекторы);
+  // контейнера нет → body не сканируется (fail-closed → ready) + WARN error_container_missing.
+  const ec = Array.isArray(SEL.error_container) ? SEL.error_container : [SEL.error_container];
+  const ecbanner = ec.map((s) => s && document.querySelector(s)).find(Boolean) || null;
+  if (!ecbanner) console.log("[kb] WARN error_container_missing");
+  const etext = ecbanner ? String(ecbanner.innerText || "").toLowerCase() : "";
   const counts = {};
   for (const s of SEL.read_selectors) counts[s] = document.querySelectorAll(s).length;
   const message_count = Object.values(counts).reduce((a, b) => a + b, 0);
   let state = "ready";
-  if (kw(rules.captcha_or_login, text)) state = "captcha_or_login";
+  if (ecbanner && kw(rules.captcha_or_login, etext)) state = "captcha_or_login";
   else if (qbanner && kw(rules.quota_exceeded, qtext)) state = "quota_exceeded";
-  else if (!navigator.onLine || kw(rules.network_error, text)) state = "network_error";
+  else if (!navigator.onLine || (ecbanner && kw(rules.network_error, etext))) state = "network_error";
   else if ((rules.generating || []).some((s) => document.querySelector(s))) state = "generating";
   return { state, message_count };
 }

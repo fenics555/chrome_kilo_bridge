@@ -40,12 +40,13 @@ function makeDoc(nodes) {
 
 function run(nodes) {
   const wrapped = src.replace(/\}\s*$/, "return { chatState: chatState, SEL: SEL };\n}");
-  const mod = new Function("window", "chrome", "document", "navigator", "fetch", "setTimeout", wrapped)(
+  const mod = new Function("window", "chrome", "document", "navigator", "fetch", "setTimeout", "console", wrapped)(
     {},
     { runtime: { id: "harness", getURL: () => "selectors.json",
       sendMessage: async () => null, onMessage: { addListener: () => {} } } },
     makeDoc(nodes), { onLine: true }, async () => null,
-    () => { throw new Error("no timers in harness"); });
+    () => { throw new Error("no timers in harness"); },
+    { log: () => {}, error: () => {} });
   Object.assign(mod.SEL, sel);
   return mod.chatState();
 }

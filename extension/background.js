@@ -210,7 +210,7 @@ async function extBuildCheck(build) {
   } catch (e) { return; /* local storage недоступна */ }
   const last = st.kb_last_reloaded_build || "";
   if (!last) {
-    try { await chrome.storage.local.set({ kb_last_reloaded_build: build }); } catch (e) { }
+    try { await chrome.storage.local.set({ kb_last_reloaded_build: build, kb_expected_version: manifestVer() }); } catch (e) { }
     return;
   }
   if (last === build) return;
@@ -228,6 +228,7 @@ async function extBuildCheck(build) {
   try {
     await chrome.storage.local.set({
       kb_last_reloaded_build: build,
+      kb_expected_version: manifestVer(),
       kb_reload_attempts: Object.assign({}, attempts, { [build]: 1 })
     });
     try { await chrome.storage.session.set({ kb_reload_pending: null }); } catch (e) { }
@@ -242,6 +243,25 @@ async function recheckPendingBuild() {
     const pend = st && st.kb_reload_pending;
     if (pend && pend.build && !activeWork()) await extBuildCheck(pend.build);
   } catch (e) { /* session storage недоступна */ }
+}
+
+// Fix 2: kb_expected_version митигация — при записи baseline пишем ожидаемую manifest-версию;
+// на старте SW (первый mainLoop): manifest != expected и !attempts[build] -> повторный reload().
+function manifestVer() { try { return chrome.runtime.getManifest().version || ""; } catch (e) { return ""; } }
+let versionChecked = false;
+async function checkExpectedVersion() {
+  try {
+    const st = await chrome.storage.local.get(["kb_last_reloaded_build", "kb_expected_version", "kb_reload_attempts"]);
+    const exp = st.kb_expected_version || "";
+    const ver = manifestVer();
+    if (!exp || !ver || ver === exp) return;
+    const attempts = st.kb_reload_attempts || {};
+    const build = st.kb_last_reloaded_build || "";
+    if (build && attempts[build]) return;
+    console.log("[kb] Fix 2 kb_expected_version drift: expected " + exp + " manifest " + ver);
+    try { await chrome.storage.local.set({ kb_reload_attempts: Object.assign({}, attempts, { [build]: 1 }) }); } catch (e) { }
+    try { chrome.runtime.reload(); } catch (e) { console.error("[kb] reload failed", e); }
+  } catch (e) { /* local storage недоступна */ }
 }
 
 async function deliver(task) {
@@ -430,6 +450,7 @@ function errorBackoff() {
 
 async function mainLoop() {
   if (loopRunning) return;
+  if (!versionChecked) { versionChecked = true; await checkExpectedVersion(); } // Fix 2: сверка на старте SW
   if (!(await claimMainLoop())) return;
   loopRunning = true;
   let nextDelay = backoffMs;

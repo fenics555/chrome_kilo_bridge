@@ -64,6 +64,7 @@
     "network_error": ["network error", "offline", "нет соединения", "не удалось подключиться"]
   },
   "quota_container": ["[class*=\"quota\"]", "[role=\"alert\"]"],
+  "error_container": ["[role=\"alert\"]", "[class*=\"error\"]"],
   "platforms": {
     "deepseek": {
       "file_input": "input[type=file]",

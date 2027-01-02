@@ -260,6 +260,8 @@ class Handler(BaseHTTPRequestHandler):
             self._res(api_tabs())
         elif path == "/api/ext_version":
             self._json({"ext_build": compute_ext_build(), "ts": EXT_BUILD_TS or bridge_core.utcnow()})
+        elif path == "/api/version":  # Fix 3 GET-alias: тот же payload, что POST
+            self._res(safe_run("version"))
         elif path == "/api/ext/poll":
             if ext_transport is None:
                 self._json({"ok": False, "error": "ext transport not registered"}, 503)

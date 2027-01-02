@@ -126,7 +126,7 @@ def test_ext_build_baseline_survives_reload():
 
     # 1) первый запуск — baseline без reload, pending не трогается
     assert out["first"]["reloads"] == 0, out["first"]
-    assert out["first"]["log"] == ["local.set:kb_last_reloaded_build"], out["first"]
+    assert out["first"]["log"] == ["local.set:kb_last_reloaded_build", "local.set:kb_expected_version"], out["first"]
     assert out["first"]["baseline"] == "A", out["first"]
     assert "kb_reload_pending" not in out["first"]["log"], out["first"]
 
