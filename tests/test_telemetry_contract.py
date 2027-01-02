@@ -140,8 +140,19 @@ def test_js_wiring_patterns():
     assert "q.get('trace_id')" in src  # ext_heartbeat по входящему trace_id
 
 
+def test_resync_and_beattab_patterns():
+    bg = (ROOT / "extension" / "background.js").read_text(encoding="utf-8")
+    assert "kb_expected_version resync" in bg  # вариант А: exp догоняет manifestVer() после ручного ↻
+    assert "beatTab = String(pollTab" in bg    # heartbeat из mainLoop с tab
+    i_check = bg.index("await checkExpectedVersion();")
+    i_resync = bg.index("kb_expected_version resync")
+    i_poll = bg.index("const resp = await apiPoll(null, pollTab")
+    assert i_check < i_resync < i_poll, (i_check, i_resync, i_poll)  # ресинк ПОСЛЕ check, до apiPoll
+
+
 if __name__ == "__main__":
     for fn in [test_contract_fields_and_trace_correlation, test_contract_error_fields,
-               test_run_injects_trace_into_ext_payload, test_js_wiring_patterns]:
+               test_run_injects_trace_into_ext_payload, test_js_wiring_patterns,
+               test_resync_and_beattab_patterns]:
         fn()
         print("ok", fn.__name__)

@@ -470,6 +470,18 @@ async function sendHeartbeat() {
 async function mainLoop() {
   if (loopRunning) return;
   await checkExpectedVersion(); // Fix 4 (§10): без флага — идемпотентна, каждый цикл
+  // Вариант А (слово владельца 02.01.2027 13:05): ручной ↻ обновил manifest, но exp пишется
+  // только baseline-путём кодового reload — после check (не «съедая» mismatch при пустом
+  // attempts[build]) ресинкать expected к фактическому manifestVer().
+  try {
+    const stA = await chrome.storage.local.get("kb_expected_version");
+    const expA = stA.kb_expected_version || "";
+    const verA = manifestVer();
+    if (verA && expA && verA !== expA) {
+      await chrome.storage.local.set({ kb_expected_version: verA });
+      console.log("[kb] kb_expected_version resync " + expA + " -> " + verA);
+    }
+  } catch (e) { /* local storage недоступна */ }
   if (!(await claimMainLoop())) return;
   await sendHeartbeat(); // §10 2.2.0: не ломает poll-путь, ошибка offline гасится
   loopRunning = true;
@@ -477,6 +489,7 @@ async function mainLoop() {
   try {
     await loadClient();
     const pollTab = await pickTab();
+    beatTab = String(pollTab || beatTab || "");
     let pollUrl = "";
     try { const tb = pollTab ? await chrome.tabs.get(pollTab) : null; pollUrl = (tb && tb.url) || ""; } catch (e) { }
     console.log("[kb] v1.0.1 poll tab=" + String(pollTab) + " at " + Date.now());

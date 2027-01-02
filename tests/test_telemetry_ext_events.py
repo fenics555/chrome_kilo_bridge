@@ -103,9 +103,9 @@ def test_heartbeat_get_route():
     bg = (ROOT / "extension" / "background.js").read_text(encoding="utf-8")
     assert '"/api/heartbeat"' in bg and "async function sendHeartbeat()" in bg, bg
     i = bg.index("async function mainLoop()")
-    assert "await sendHeartbeat();" in bg[i:i + 250], bg[i:i + 250]
+    assert "await sendHeartbeat();" in bg[i:i + 900], bg[i:i + 900]  # окно 900: вариант А — ресинк до sendHeartbeat (факт. дистанция 839)
     assert "await apiPoll(null, pollTab, WAIT, pollUrl);" in bg, bg  # apiPoll/mainLoop не сломаны
-    assert "await checkExpectedVersion();" in bg[i:i + 250], bg[i:i + 250]  # Fix 4 сохранён
+    assert "await checkExpectedVersion();" in bg[i:i + 900], bg[i:i + 900]  # Fix 4 сохранён
 
 
 if __name__ == "__main__":
