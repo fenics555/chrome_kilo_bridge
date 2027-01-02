@@ -142,12 +142,16 @@ def prune_tasks(max_age=TASKS_TTL):
         _prune_tasks_locked(max_age)
 
 
-def enqueue(cmd, tab_id, payload=None, timeout=DEFAULT_TIMEOUT):
+def enqueue(cmd, tab_id, payload=None, timeout=DEFAULT_TIMEOUT, trace_id=None):
     """Ядро->расширение: 1 задача на tab_id; ждёт result от /api/ext/result.
     A6 (TOCTOU, находки ревьювера): гейт SEEN/URL, дедup и создание задачи — под одним _LOCK."""
     tab = str(tab_id or "")
     if not tab:
         return {"cmd": cmd, "error": "NO TAB SELECTED — укажи ext tab_id из /api/tabs"}
+    # §10 2.2.0 (телеметрия А): trace_id в точке входа enqueue, несётся по всему пути
+    # (journal/poll/result); journal-запись — prefix ext_<idem_key>.
+    idem = str((payload or {}).get("idem_key") or "")
+    trace = trace_id or str((payload or {}).get("trace_id") or "") or bridge_core.gen_trace_id(idem or tab)
     digest = None
     ptext = (payload or {}).get("text")
     if ptext:
@@ -158,11 +162,11 @@ def enqueue(cmd, tab_id, payload=None, timeout=DEFAULT_TIMEOUT):
     with _LOCK:
         _prune_tasks_locked()
         if tab not in SEEN:
-            bridge_core.soft_log(op, "timeout=false error=PULT_UNAVAILABLE tab=" + tab)
+            bridge_core.soft_log(op, "timeout=false error=PULT_UNAVAILABLE tab=" + tab, trace_id=trace)
             return {"cmd": cmd, "error": "PULT_UNAVAILABLE", "detail": "клиент ext ни разу не поллил (offline)"}
         actual = _check_target_locked(tab)
         if actual is not None:
-            bridge_core.soft_log("target_guard", f"WRONG_TARGET_TAB tab={tab} actual_url={actual or '-'} expected={bridge_core.target_domain()}")
+            bridge_core.soft_log("target_guard", f"WRONG_TARGET_TAB tab={tab} actual_url={actual or '-'} expected={bridge_core.target_domain()}", trace_id=trace)
             if not actual:
                 return {"cmd": cmd, "error": "TARGET_UNVERIFIED", "detail": "пустой URL вкладки", "tab_id": tab}
             return {"cmd": cmd, "error": "WRONG_TARGET_TAB", "actual_url": actual,
@@ -170,7 +174,7 @@ def enqueue(cmd, tab_id, payload=None, timeout=DEFAULT_TIMEOUT):
         if digest:
             dup = bridge_core.recent_sent_sha(digest, tab_id=tab)
             if dup:
-                bridge_core.soft_log(op, f"duplicate=true pre-journal sha={digest[:12]} tab={tab}")
+                bridge_core.soft_log(op, f"duplicate=true pre-journal sha={digest[:12]} tab={tab}", trace_id=trace, idem_key=idem or None)
                 return {"cmd": cmd, "error": "DUPLICATE_SEND", "sha256": digest,
                         "note": "дедуп по sha256 в журнале (до записи)", "journal_time": dup.get("time_created"), "tab_id": tab}
         prev = PENDING.get(tab)
@@ -183,21 +187,25 @@ def enqueue(cmd, tab_id, payload=None, timeout=DEFAULT_TIMEOUT):
                 return {"cmd": cmd, "error": "DUPLICATE_SEND", "detail": f"pending task {prev} on tab {tab}"}
         task = {"task_id": str(uuid.uuid4()), "state": "pending", "tab_id": tab,
                 "created_ts": time.time(),  # A6: опора TTL-очистки TASKS/EVENTS
+                 "trace_id": trace, "idem_key": idem or None, "sha": digest,
                 "lease_deadline": time.monotonic() + (ATTACH_LEASE_TTL if cmd == "attach_file"
                                                        else (READ_LEASE_TTL if cmd == "read" else LEASE_TTL)),
-                "payload": {"cmd": cmd, **(payload or {})}}
+                 "payload": {"cmd": cmd, "trace_id": trace, **(payload or {})}}
         TASKS[task["task_id"]] = task
         PENDING[tab] = task["task_id"]
         ev = EVENTS.setdefault(task["task_id"], threading.Event())
         TAB_EVENTS.setdefault(tab, threading.Event()).set()
-        entry = {"event": f"ext_{cmd}", "ext_tab_id": tab,
+        entry = {"event": ("ext_" + idem) if idem else f"ext_{cmd}", "ext_tab_id": tab,
                  "task_id": task["task_id"], "cmd": cmd,
                  "detail": json.dumps(task["payload"], ensure_ascii=False)[:200]}
         if digest:
             entry["sha"] = digest
+        entry["trace_id"] = trace
+        if idem:
+            entry["idem_key"] = idem
         bridge_core.journal_append(entry)
     if not ev.wait(wait_s):
-        bridge_core.soft_log(op, f"task_failed:ext_timeout task={task['task_id']}")
+        bridge_core.soft_log(op, f"task_failed:ext_timeout task={task['task_id']}", trace_id=trace, idem_key=idem or None)
         with _LOCK:
             if TASKS[task["task_id"]]["state"] in ("pending", "inflight"):
                 TASKS[task["task_id"]]["state"] = "failed"
@@ -208,7 +216,8 @@ def enqueue(cmd, tab_id, payload=None, timeout=DEFAULT_TIMEOUT):
     with _LOCK:
         done = TASKS[task["task_id"]]
         state = done["state"]
-    bridge_core.soft_log(op, "timeout=false task=" + task["task_id"] + " state=" + state)
+    bridge_core.soft_log(op, "timeout=false task=" + task["task_id"] + " state=" + state,
+                         trace_id=task.get("trace_id"), idem_key=task.get("idem_key"))
     res = done.get("result")
     if cmd == "read" and isinstance(res, dict) and isinstance(res.get("payload"), dict) and res["payload"].get("text"):
         raw = res["payload"]["text"]
@@ -293,15 +302,22 @@ def poll(client_id, tab_id, wait=MAX_WAIT, op=None, url=None, ext_hdr=None):
                 if task.get("lease_deadline") and time.monotonic() > task["lease_deadline"]:
                     task["state"] = "failed"
                     PENDING.pop(tab, None)
-                    bridge_core.soft_log("ext_poll", f"lease_expired task={task['task_id']} tab={tab}")
+                    bridge_core.soft_log("ext_poll", f"lease_expired task={task['task_id']} tab={tab}",
+                                         trace_id=task.get("trace_id"), idem_key=task.get("idem_key"))
                     return {"error": "LEASE_EXPIRED", "task_id": task["task_id"]}
                 bad = _delivery_guard_locked(tab)  # B3: сверка при доставке
                 if bad is not None:
                     return bad
                 out = _poll_decision(task, op)
                 if isinstance(out, dict) and out.get("error"):
-                    bridge_core.soft_log("ext_poll", f"STALE_TASK task={task['task_id']} tab={tab} op={op or '-'}")
+                    bridge_core.soft_log("ext_poll", f"STALE_TASK task={task['task_id']} tab={tab} op={op or '-'}",
+                                         trace_id=task.get("trace_id"), idem_key=task.get("idem_key"))
                     return out
+                # §10 2.2.0 (телеметрия А): ext_task_received при доставке задачи расширению
+                task["client_id"] = client_id
+                bridge_core.soft_log("ext_task_received",
+                                     f"task={task['task_id']} tab={tab} cmd={task['payload'].get('cmd')} client={client_id} post_factum=true",
+                                     trace_id=task.get("trace_id"), idem_key=task.get("idem_key"))
                 TAB_EVENTS.pop(tab, None)
                 return out
             ev = TAB_EVENTS.setdefault(tab, threading.Event())
@@ -317,17 +333,25 @@ def poll(client_id, tab_id, wait=MAX_WAIT, op=None, url=None, ext_hdr=None):
             if task.get("lease_deadline") and time.monotonic() > task["lease_deadline"]:
                 task["state"] = "failed"
                 PENDING.pop(tab, None)
-                bridge_core.soft_log("ext_poll", f"lease_expired task={task['task_id']} tab={tab}")
+                bridge_core.soft_log("ext_poll", f"lease_expired task={task['task_id']} tab={tab}",
+                                     trace_id=task.get("trace_id"), idem_key=task.get("idem_key"))
                 return {"error": "LEASE_EXPIRED", "task_id": task["task_id"]}
             bad = _delivery_guard_locked(tab)  # B3: сверка при доставке (после wake)
             if bad is not None:
                 return bad
             out = _poll_decision(task, op)
             if isinstance(out, dict) and out.get("error"):
-                bridge_core.soft_log("ext_poll", f"STALE_TASK task={task['task_id']} tab={tab} op={op or '-'}")
+                bridge_core.soft_log("ext_poll", f"STALE_TASK task={task['task_id']} tab={tab} op={op or '-'}",
+                                     trace_id=task.get("trace_id"), idem_key=task.get("idem_key"))
                 return out
+            # §10 2.2.0 (телеметрия А): ext_task_received при доставке задачи расширению
+            task["client_id"] = client_id
+            bridge_core.soft_log("ext_task_received",
+                                 f"task={task['task_id']} tab={tab} cmd={task['payload'].get('cmd')} client={client_id} post_factum=true",
+                                 trace_id=task.get("trace_id"), idem_key=task.get("idem_key"))
             TAB_EVENTS.pop(tab, None)
-            bridge_core.soft_log("ext_poll", f"task={task['task_id']} tab={tab}")
+            bridge_core.soft_log("ext_poll", f"task={task['task_id']} tab={tab}",
+                                 trace_id=task.get("trace_id"), idem_key=task.get("idem_key"))
             return out
     finally:
         with _LOCK:
@@ -356,17 +380,29 @@ def submit_result(task_id, status, payload=None):
                 bridge_core.record_chat_state(task["tab_id"], payload.get("chat_state"),
                                               payload.get("message_count"))
             EVENTS.setdefault(task["task_id"], threading.Event()).set()
+    tkw = {"trace_id": task.get("trace_id"), "idem_key": task.get("idem_key")}
     if branch == "done":
-        bridge_core.soft_log("ext_result", f"duplicate=true task={task['task_id']}")
+        bridge_core.soft_log("ext_result", f"duplicate=true task={task['task_id']}", **tkw)
         return {"ok": True, "duplicate": True}
     if branch == "stale_after_reload":
-        bridge_core.soft_log("ext_result", f"stale=true tab_unblocked task={task['task_id']}")
+        bridge_core.soft_log("ext_result", f"stale=true tab_unblocked task={task['task_id']}", **tkw)
         return {"error": "STALE_TASK", "detail": "повторная отправка запрещена (F5 без генерации)"}
     if isinstance(payload, dict) and payload.get("error") == "ext_timeout":
-        bridge_core.soft_log("ext_result", f"task_failed:ext_timeout task={task['task_id']}")
+        bridge_core.soft_log("ext_result", f"task_failed:ext_timeout task={task['task_id']}", **tkw)
     elif isinstance(payload, dict) and payload.get("error"):
-        bridge_core.soft_log("ext_result", f"error={payload['error']} task={task['task_id']}")
-    bridge_core.soft_log("ext_result", f"ok task={task['task_id']} status={status}")
+        bridge_core.soft_log("ext_result", f"error={payload['error']} task={task['task_id']}", **tkw)
+    # §10 2.2.0 (телеметрия А): ext_task_done / ext_task_errored (state=error), поля контракта
+    dur_ms = int((time.time() - float(task.get("created_ts") or time.time())) * 1000)
+    err = str((payload or {}).get("error") or "") or ("error" if str(status or "").lower() == "error" else "")
+    a_sha = hashlib.sha256(str((payload or {}).get("text") or "").encode("utf-8")).hexdigest() if (payload or {}).get("text") else str(task.get("sha") or "")
+    tfields = (f" status={status} err_kind={bridge_core._err_kind('ERROR' if err else 'INFO', 'ext_task', err)}"
+               f" client={task.get('client_id') or '-'} ext_version={(task.get('payload') or {}).get('ext_version') or '-'}"
+               f" duration_ms={dur_ms} answer_sha256={a_sha} post_factum=true")
+    if err:
+        bridge_core.soft_log("ext_task_errored", f"task={task['task_id']} state=error{tfields}", **tkw)
+    else:
+        bridge_core.soft_log("ext_task_done", f"task={task['task_id']}{tfields}", **tkw)
+    bridge_core.soft_log("ext_result", f"ok task={task['task_id']} status={status}", **tkw)
     return {"ok": True, "task_id": task["task_id"], "state": "done"}
 
 
@@ -405,11 +441,15 @@ def ext_transport(cmd, **kw):
         if err:
             return {"cmd": cmd, "error": err["error"], "detail": err.get("detail", "")}
         return enqueue(cmd, kw.get("tab"), {"files": files, "text": kw.get("text"),
-                                            "paths": [f["path"] for f in files]}, kw.get("timeout"))
+                                            "paths": [f["path"] for f in files]}, kw.get("timeout"),
+                        kw.get("trace_id"))
     if cmd == "chip_remove":
-        return enqueue(cmd, kw.get("tab"), {"name": kw.get("name")}, kw.get("timeout"))
+        return enqueue(cmd, kw.get("tab"), {"name": kw.get("name")}, kw.get("timeout"), kw.get("trace_id"))
     if cmd == "read":
-        return read_stabilized(kw.get("tab"), kw.get("timeout"), kw.get("payload") or {})
+        pl = dict(kw.get("payload") or {})
+        if kw.get("trace_id"):
+            pl["trace_id"] = kw["trace_id"]
+        return read_stabilized(kw.get("tab"), kw.get("timeout"), pl)
     payload = {k: v for k, v in kw.items() if k not in ("tab", "timeout", "config", "capability")}
     return enqueue(cmd, kw.get("tab"), payload, kw.get("timeout") or DEFAULT_TIMEOUT)
 

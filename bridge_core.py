@@ -1316,6 +1316,8 @@ def chat_state_gate(cmd):
     return None
 
 def run(cmd, **kw):
+    # §10 2.2.0 (телеметрия А): trace_id генерится в точке входа run(), несётся по kw в транспорт
+    tid = kw.pop("trace_id", None) or gen_trace_id(cmd)
     capability = kw.pop("capability", None)
     if capability:
         verdict = check_policy(capability, kw.pop("owner_token", None), kw.pop("source", "bridge"))
@@ -1332,6 +1334,7 @@ def run(cmd, **kw):
     if cmd in ("send", "read", "attach_file"):
         if load_config().get("transport_mode") == "ext" and "ext" in _TRANSPORTS:
             kw.setdefault("tab", get_state().get("selected_tab"))
+            kw["trace_id"] = tid
             return _TRANSPORTS["ext"](cmd, **kw)
         if cmd not in _TRANSPORTS:
             try:

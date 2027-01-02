@@ -181,7 +181,8 @@ async function report(taskId, status, payload) {
     r = await fetch(PULT + "/api/ext/result", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ task_id: taskId, status: status, payload: payload || null })
+      body: JSON.stringify({ task_id: taskId, status: status, payload: payload || null,
+        trace_id: payload && payload.trace_id, duration_ms: payload && payload.duration_ms })
     });
   } catch {
     return { ok: false, error: "report fetch failed" };
@@ -393,6 +394,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     try {
       if (msg.op === "result") {
         sendResponse(await report(msg.task_id, msg.status, msg.payload));
+      } else if (msg.op === "heartbeat" && sender.tab) {
+        // §10 2.2.0 (телеметрия А): длинный read/attach будит beat по task.payload.trace_id (30 с троттл)
+        beatTab = String(sender.tab.id);
+        beatTrace = String(msg.trace_id || beatTrace);
+        await sendHeartbeat();
+        sendResponse({ ok: true });
       } else if (msg.op === "main" && sender.tab) {
         sendResponse(await runMain(sender.tab.id, msg.action, msg.args));
       } else if (msg.op === "poll" && sender.tab) {
@@ -448,10 +455,23 @@ function errorBackoff() {
   return delay;
 }
 
+// §10 2.2.0 (телеметрия А): heartbeat каждые 30 с (пульс mainLoop-alarm), GET без тела; mainLoop/apiPoll не ломает.
+let lastBeatAt = 0;
+let beatTab = "";
+let beatTrace = "";
+async function sendHeartbeat() {
+  if (Date.now() - lastBeatAt < 30000) return;
+  lastBeatAt = Date.now();
+  const qs = "?client_id=" + encodeURIComponent(await loadClient())
+    + (beatTab ? "&tab_id=" + beatTab + "&trace_id=" + encodeURIComponent(beatTrace || "") : "");
+  try { await fetch(PULT + "/api/heartbeat" + qs); } catch (e) { /* offline — следующий цикл */ }
+}
+
 async function mainLoop() {
   if (loopRunning) return;
   await checkExpectedVersion(); // Fix 4 (§10): без флага — идемпотентна, каждый цикл
   if (!(await claimMainLoop())) return;
+  await sendHeartbeat(); // §10 2.2.0: не ломает poll-путь, ошибка offline гасится
   loopRunning = true;
   let nextDelay = backoffMs;
   try {

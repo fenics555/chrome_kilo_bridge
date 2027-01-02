@@ -258,6 +258,11 @@ class Handler(BaseHTTPRequestHandler):
             self._res(safe_run("daemon", action="status"))
         elif path == "/api/tabs":
             self._res(api_tabs())
+        elif path == "/api/heartbeat":
+            # §10 2.2.0 (телеметрия А): heartbeat расширения (30 с), GET без тела; ext_heartbeat с trace_id
+            hb = (q.get('trace_id') or [''])[0] or bridge_core.gen_trace_id("heartbeat")
+            bridge_core.soft_log("ext_heartbeat", f"client={(q.get('client_id') or [''])[0]} tab={(q.get('tab_id') or [''])[0]}", trace_id=hb)
+            self._json({"ok": True, "event": "ext_heartbeat", "trace_id": hb})
         elif path == "/api/ext_version":
             self._json({"ext_build": compute_ext_build(), "ts": EXT_BUILD_TS or bridge_core.utcnow()})
         elif path == "/api/version":  # Fix 3 GET-alias: тот же payload, что POST

@@ -383,18 +383,21 @@ async function execTask(task) {
   const p = await loadSel();
   const pl = platform();
   const cmd = task.payload.cmd;
+  const t0 = Date.now(); // §10 2.2.0 (телеметрия А): duration_ms + trace_id в каждом результате
+  const tel = () => ({ trace_id: task.payload.trace_id, duration_ms: Date.now() - t0 });
 
   if (cmd === "read") {
     let prev = null, cur = null;
     for (let i = 0; i < 8; i++) {
       cur = readAnswer(pl);
       const t = (cur && cur.text) || "";
-      if (t && t === prev) return { status: "ok", payload: { ...cur, stable: true, chat_state: chatState() } };
+      if (t && t === prev) return { status: "ok", payload: { ...cur, stable: true, chat_state: chatState(), ...tel() } };
       prev = t;
+      if (task.payload.trace_id) { try { chrome.runtime.sendMessage({ op: "heartbeat", task_id: task.task_id, trace_id: task.payload.trace_id }).catch(() => {}); } catch (e) { } }
       await new Promise((r) => setTimeout(r, 600));
     }
     const last = cur || readAnswer(pl);
-    return { status: "ok", payload: { ...last, stable: false, chat_state: chatState() } };
+    return { status: "ok", payload: { ...last, stable: false, chat_state: chatState(), ...tel() } };
   }
 
   if (cmd === "send") {
@@ -403,9 +406,10 @@ async function execTask(task) {
     const conf = (pl && pl.confirmation) || SEL.confirmation_default || {};
     const confSel = (conf.selectors || []).concat(pl && pl.read ? [pl.read] : []);
     const input = firstMatch(pl && pl.input ? [pl.input] : p.input_selectors);
-    if (!input) return { status: "error", payload: { error: "NO_INPUT" } };
+    if (!input) return { status: "error", payload: { error: "NO_INPUT", ...tel() } };
     if (chipNames.length) {
       const ready = await waitChipsReady(chipNames, input, resolveSendButton(input, pl, p), 15000);
+      if (task.payload.trace_id) { try { chrome.runtime.sendMessage({ op: "heartbeat", task_id: task.task_id, trace_id: task.payload.trace_id }).catch(() => {}); } catch (e) { } }
       const statuses = ready.statuses || chipNames.map(() => ATTACH_STATUS.OK);
       const bad = [];
       for (let i = 0; i < chipNames.length; i++) {
