@@ -1,0 +1,141 @@
+# -*- coding: utf-8 -*-
+"""Тест 02.01.2027 (baseline переживает reload): kb_last_reloaded_build и kb_reload_attempts
+в storage.local, target пишется ДО chrome.runtime.reload(); kb_reload_pending — в storage.session.
+Реальный extBuildCheck() из extension/background.js исполняется в node на моках chrome.storage
+(если node недоступен — skip по образцу test_quota_container.py), сети/Chrome нет.
+Сценарии: первый запуск -> baseline без reload; mismatch без activeWork -> reload и baseline=build
+ДО reload; attempts[build] -> нет повторного reload (BUILD_MISMATCH_PERSISTENT);
+mismatch с activeWork -> pending в session."""
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+FIX = Path(__file__).resolve().parent / "fixtures"
+FIX.mkdir(exist_ok=True)
+
+JS = r"""
+"use strict";
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[2], "utf8");
+const cut = src.indexOf("async function deliver(task)");
+if (cut < 0) { process.stdout.write(JSON.stringify({ error: "маркер «async function deliver(task)» не найден" })); process.exit(1); }
+const body = src.slice(0, cut);
+
+function fresh() {
+  const log = [];
+  const errs = [];
+  const L = {}, S = {};
+  const rec = (name, obj) => {
+    const bag = name === "local" ? L : S;
+    for (const k of Object.keys(obj)) { bag[k] = obj[k]; log.push(name + ".set:" + k); }
+  };
+  const getFor = (bag) => async (keys) => {
+    const ks = Array.isArray(keys) ? keys : [keys];
+    const o = {};
+    for (const k of ks) if (k in bag) o[k] = bag[k];
+    return o;
+  };
+  const chromeMock = {
+    storage: {
+      local: { get: getFor(L), set: async (obj) => rec("local", obj) },
+      session: { get: getFor(S), set: async (obj) => rec("session", obj) },
+    },
+    runtime: { reload: () => { log.push("reload"); } },
+  };
+  const quiet = { log: () => {}, error: (m) => errs.push(String(m)) };
+  const mod = new Function("chrome", "console", body + "\nreturn { extBuildCheck, activeWork, POLLS_INFLIGHT, LEASES };")(chromeMock, quiet);
+  return { mod, log, errs, L, S, seed: (name, obj) => Object.assign(name === "local" ? L : S, obj) };
+}
+
+(async () => {
+  const out = {};
+
+  // 1) первый запуск: baseline без reload
+  let f = fresh();
+  await f.mod.extBuildCheck("A");
+  out.first = { log: f.log, errs: f.errs, reloads: f.log.filter((x) => x === "reload").length,
+    baseline: f.L.kb_last_reloaded_build, pending: f.S.kb_reload_pending };
+
+  // 2) mismatch без activeWork: baseline=build ДО reload; тот же build повторно (attempts) -> нет reload
+  f = fresh();
+  await f.mod.extBuildCheck("A");
+  const start = f.log.length;
+  await f.mod.extBuildCheck("B");
+  const seq = f.log.slice(start);
+  out.mismatch = { seq, errs: f.errs, reloads: seq.filter((x) => x === "reload").length,
+    baseline: f.L.kb_last_reloaded_build, attempts: f.L.kb_reload_attempts };
+  const start2 = f.log.length;
+  await f.mod.extBuildCheck("B");
+  out.second = { seq: f.log.slice(start2), reloads: f.log.slice(start2).filter((x) => x === "reload").length };
+
+  // 3) attempts[build] -> нет повторного reload (BUILD_MISMATCH_PERSISTENT)
+  f = fresh();
+  f.seed("local", { kb_last_reloaded_build: "A", kb_reload_attempts: { B: 1 } });
+  await f.mod.extBuildCheck("B");
+  out.persist = { seq: f.log, errs: f.errs, reloads: f.log.filter((x) => x === "reload").length,
+    baseline: f.L.kb_last_reloaded_build };
+
+  // 3) mismatch с activeWork -> pending в session, без reload и без target
+  f = fresh();
+  await f.mod.extBuildCheck("A");
+  f.mod.POLLS_INFLIGHT.add("poll-1");
+  const start3 = f.log.length;
+  await f.mod.extBuildCheck("B");
+  out.active = { seq: f.log.slice(start3), reloads: f.log.slice(start3).filter((x) => x === "reload").length,
+    pending: f.S.kb_reload_pending, baseline: f.L.kb_last_reloaded_build };
+
+  process.stdout.write(JSON.stringify(out));
+})();
+"""
+
+
+def test_ext_build_baseline_survives_reload():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node недоступен — моки chrome.storage не исполнить")
+    js = (ROOT / "extension" / "background.js").read_text(encoding="utf-8")
+    assert 'chrome.storage.local.get(["kb_last_reloaded_build", "kb_reload_attempts"])' in js, \
+        "baseline/attempts должны быть в storage.local"
+    assert 'j.kb_build = build' in js, "apiPoll должен вернуть заголовок X-Ext-Build наружу"
+    assert 'resp.kb_build || resp.ext_build' in js, "mainLoop: заголовок важнее body"
+    harness = FIX / "auto_reload_local_harness.js"
+    harness.write_text(JS, encoding="utf-8")
+    p = subprocess.run([node, str(harness), str(ROOT / "extension" / "background.js")],
+                       capture_output=True, timeout=40)
+    assert p.returncode == 0, p.stderr.decode("utf-8")
+    out = json.loads(p.stdout.decode("utf-8"))
+
+    # 1) первый запуск — baseline без reload, pending не трогается
+    assert out["first"]["reloads"] == 0, out["first"]
+    assert out["first"]["log"] == ["local.set:kb_last_reloaded_build"], out["first"]
+    assert out["first"]["baseline"] == "A", out["first"]
+    assert "kb_reload_pending" not in out["first"]["log"], out["first"]
+
+    # 2) mismatch без activeWork — reload, и target записан ДО reload
+    assert out["mismatch"]["reloads"] == 1, out["mismatch"]
+    seq = out["mismatch"]["seq"]
+    assert "local.set:kb_last_reloaded_build" in seq and "reload" in seq, out["mismatch"]
+    assert seq.index("local.set:kb_last_reloaded_build") < seq.index("reload"), out["mismatch"]
+    assert out["mismatch"]["baseline"] == "B", out["mismatch"]
+    assert out["mismatch"]["attempts"].get("B") == 1, out["mismatch"]
+
+    # 3) attempts[build] — повторного reload нет, только BUILD_MISMATCH_PERSISTENT
+    assert out["persist"]["reloads"] == 0, out["persist"]
+    assert [s for s in out["persist"]["seq"] if s.startswith("local.")] == [], out["persist"]
+    assert any("BUILD_MISMATCH_PERSISTENT" in e for e in out["persist"]["errs"]), out["persist"]
+    assert out["persist"]["baseline"] == "A", out["persist"]
+
+    # 4) mismatch с activeWork — pending в session, reload нет, target не пишется
+    assert out["active"]["reloads"] == 0, out["active"]
+    assert out["active"]["seq"] == ["session.set:kb_reload_pending"], out["active"]
+    assert out["active"]["pending"]["build"] == "B", out["active"]
+    assert out["active"]["baseline"] == "A", out["active"]
+
+
+if __name__ == "__main__":
+    test_ext_build_baseline_survives_reload()
+    print("ok", "test_ext_build_baseline_survives_reload")

@@ -157,10 +157,15 @@ async function apiPoll(op, tabId, wait, url) {
       return { error: "network" };
     }
     const backoffSec = Number(r.headers.get("X-KB-Backoff") || 0);
-    if (r.status === 204) return backoffSec ? { backoff: backoffSec } : null;
+    const build = r.headers.get("X-Ext-Build") || "";
+    if (r.status === 204) {
+      if (build) await extBuildCheck(build);
+      return backoffSec ? { backoff: backoffSec } : null;
+    }
     const j = await r.json().catch(() => null);
     if (!j) return null;
     if (backoffSec) j.backoff = backoffSec;
+    if (build) j.kb_build = build;
     if (j.target_domain) {
       try { await chrome.storage.local.set({ kb_target_domain: j.target_domain }); } catch (e) { }
     }
@@ -186,8 +191,10 @@ async function report(taskId, status, payload) {
   return out;
 }
 
-// #3 (клиентская часть auto-reload): ext_build из poll-ответа сравнивается с kb_last_reloaded_build
-// в storage.session. Защита reload-loop: на тот же build повторно не reload'ить, backoff 1 reload
+// #3 (клиентская часть auto-reload): baseline kb_last_reloaded_build и счётчик
+// kb_reload_attempts — в storage.local, чтобы переживать chrome.runtime.reload(); target
+// (baseline+attempts) пишется ДО reload(). kb_reload_pending остаётся в storage.session.
+// Защита reload-loop: на тот же build повторно не reload'ить, backoff 1 reload
 // на build; повторное несовпадение в тот же цикл — лог BUILD_MISMATCH_PERSISTENT.
 // #5/#6: reload только когда нет активной inflight/active read — иначе kb_reload_pending,
 // перепроверка после submit_result.
@@ -199,11 +206,11 @@ async function extBuildCheck(build) {
   if (!build) return;
   let st;
   try {
-    st = await chrome.storage.session.get(["kb_last_reloaded_build", "kb_reload_pending", "kb_reload_attempts"]);
-  } catch (e) { return; /* session storage недоступна */ }
+    st = await chrome.storage.local.get(["kb_last_reloaded_build", "kb_reload_attempts"]);
+  } catch (e) { return; /* local storage недоступна */ }
   const last = st.kb_last_reloaded_build || "";
   if (!last) {
-    try { await chrome.storage.session.set({ kb_last_reloaded_build: build }); } catch (e) { }
+    try { await chrome.storage.local.set({ kb_last_reloaded_build: build }); } catch (e) { }
     return;
   }
   if (last === build) return;
@@ -219,11 +226,11 @@ async function extBuildCheck(build) {
     return;
   }
   try {
-    await chrome.storage.session.set({
+    await chrome.storage.local.set({
       kb_last_reloaded_build: build,
-      kb_reload_attempts: Object.assign({}, attempts, { [build]: 1 }),
-      kb_reload_pending: null
+      kb_reload_attempts: Object.assign({}, attempts, { [build]: 1 })
     });
+    try { await chrome.storage.session.set({ kb_reload_pending: null }); } catch (e) { }
   } catch (e) { }
   console.log("[kb] ext_build mismatch " + last + " -> " + build + ": chrome.runtime.reload()");
   try { chrome.runtime.reload(); } catch (e) { console.error("[kb] reload failed", e); }
@@ -453,7 +460,7 @@ async function mainLoop() {
       await deliver(task);
       try { await chrome.storage.session.set({ kb_last_inflight: null }); } catch (e) {}
     }
-    await extBuildCheck(resp && resp.ext_build);
+    await extBuildCheck(resp && (resp.kb_build || resp.ext_build));
   } catch (e) {
     const msg = String((e && e.message) || e);
     console.error("[kb] poll error", msg);
