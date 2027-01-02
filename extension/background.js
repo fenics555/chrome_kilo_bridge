@@ -202,6 +202,15 @@ function activeWork() {
   return POLLS_INFLIGHT.size > 0 || LEASES.size > 0;
 }
 
+// Fix 3 (§10): attempts[build] = timestamp; при записе прунинг — последние 10 по значению
+// (sort desc, slice(0,10)); legacy не-timestamp значения не ломают сравнение (Number(x)).
+function pruneAttempts(attempts, key) {
+  const fresh = Object.assign({}, attempts, { [key]: Date.now() });
+  const out = {};
+  for (const k of Object.keys(fresh).sort((a, b) => Number(fresh[b] || 0) - Number(fresh[a] || 0)).slice(0, 10)) out[k] = fresh[k];
+  return out;
+}
+
 async function extBuildCheck(build) {
   if (!build) return;
   let st;
@@ -229,7 +238,7 @@ async function extBuildCheck(build) {
     await chrome.storage.local.set({
       kb_last_reloaded_build: build,
       kb_expected_version: manifestVer(),
-      kb_reload_attempts: Object.assign({}, attempts, { [build]: 1 })
+      kb_reload_attempts: pruneAttempts(attempts, build)
     });
     try { await chrome.storage.session.set({ kb_reload_pending: null }); } catch (e) { }
   } catch (e) { }
@@ -246,9 +255,9 @@ async function recheckPendingBuild() {
 }
 
 // Fix 2: kb_expected_version митигация — при записи baseline пишем ожидаемую manifest-версию;
-// на старте SW (первый mainLoop): manifest != expected и !attempts[build] -> повторный reload().
+// Fix 4 (§10): без флага — сверка на каждом mainLoop (функция идемпотентна: ver===exp ->
+// return, attempts[build] -> return).
 function manifestVer() { try { return chrome.runtime.getManifest().version || ""; } catch (e) { return ""; } }
-let versionChecked = false;
 async function checkExpectedVersion() {
   try {
     const st = await chrome.storage.local.get(["kb_last_reloaded_build", "kb_expected_version", "kb_reload_attempts"]);
@@ -259,7 +268,7 @@ async function checkExpectedVersion() {
     const build = st.kb_last_reloaded_build || "";
     if (build && attempts[build]) return;
     console.log("[kb] Fix 2 kb_expected_version drift: expected " + exp + " manifest " + ver);
-    try { await chrome.storage.local.set({ kb_reload_attempts: Object.assign({}, attempts, { [build]: 1 }) }); } catch (e) { }
+    try { await chrome.storage.local.set({ kb_reload_attempts: pruneAttempts(attempts, build) }); } catch (e) { }
     try { chrome.runtime.reload(); } catch (e) { console.error("[kb] reload failed", e); }
   } catch (e) { /* local storage недоступна */ }
 }
@@ -441,7 +450,7 @@ function errorBackoff() {
 
 async function mainLoop() {
   if (loopRunning) return;
-  if (!versionChecked) { versionChecked = true; await checkExpectedVersion(); } // Fix 2: сверка на старте SW
+  await checkExpectedVersion(); // Fix 4 (§10): без флага — идемпотентна, каждый цикл
   if (!(await claimMainLoop())) return;
   loopRunning = true;
   let nextDelay = backoffMs;

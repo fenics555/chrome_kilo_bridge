@@ -44,10 +44,10 @@ function fresh() {
       local: { get: getFor(L), set: async (obj) => rec("local", obj) },
       session: { get: getFor(S), set: async (obj) => rec("session", obj) },
     },
-    runtime: { reload: () => { log.push("reload"); } },
+    runtime: { reload: () => { log.push("reload"); }, getManifest: () => ({ version: "9.9.9" }) },
   };
   const quiet = { log: () => {}, error: (m) => errs.push(String(m)) };
-  const mod = new Function("chrome", "console", body + "\nreturn { extBuildCheck, activeWork, recheckPendingBuild, POLLS_INFLIGHT, LEASES };")(chromeMock, quiet);
+  const mod = new Function("chrome", "console", body + "\nreturn { extBuildCheck, activeWork, recheckPendingBuild, checkExpectedVersion, POLLS_INFLIGHT, LEASES };")(chromeMock, quiet);
   return { mod, log, errs, L, S, seed: (name, obj) => Object.assign(name === "local" ? L : S, obj) };
 }
 
@@ -103,6 +103,27 @@ function fresh() {
     pending: f.S.kb_reload_pending, baseline: f.L.kb_last_reloaded_build,
     active: f.mod.activeWork() };
 
+  // 6) Fix 3 (§10): attempts[build] = timestamp; при записе прунинг — последние 10 по значению
+  f = fresh();
+  const legacy = {};
+  for (let i = 0; i < 10; i++) legacy["b" + i] = 1000 + i;
+  f.seed("local", { kb_last_reloaded_build: "A", kb_reload_attempts: legacy });
+  const start6 = f.log.length;
+  await f.mod.extBuildCheck("B");
+  out.prune6 = { seq: f.log.slice(start6), attempts: f.L.kb_reload_attempts,
+    n: Object.keys(f.L.kb_reload_attempts).length,
+    reloads: f.log.slice(start6).filter((x) => x === "reload").length };
+
+  // 7) Fix 4 (§10): checkExpectedVersion без флага — идемпотентна: повторный вызов не reload'ит
+  f = fresh();
+  f.seed("local", { kb_last_reloaded_build: "A", kb_expected_version: "2.1.1", kb_reload_attempts: {} });
+  const start7 = f.log.length;
+  await f.mod.checkExpectedVersion();
+  const n7a = f.log.slice(start7).filter((x) => x === "reload").length;
+  await f.mod.checkExpectedVersion();
+  out.ev7 = { n1: n7a, n2: f.log.slice(start7).filter((x) => x === "reload").length,
+    attempts: f.L.kb_reload_attempts, seq: f.log.slice(start7) };
+
   process.stdout.write(JSON.stringify(out));
 })();
 """
@@ -136,7 +157,7 @@ def test_ext_build_baseline_survives_reload():
     assert "local.set:kb_last_reloaded_build" in seq and "reload" in seq, out["mismatch"]
     assert seq.index("local.set:kb_last_reloaded_build") < seq.index("reload"), out["mismatch"]
     assert out["mismatch"]["baseline"] == "B", out["mismatch"]
-    assert out["mismatch"]["attempts"].get("B") == 1, out["mismatch"]
+    assert out["mismatch"]["attempts"].get("B") and out["mismatch"]["attempts"].get("B") > 1, out["mismatch"]  # Fix 3 (§10): timestamp
 
     # 3) attempts[build] — повторного reload нет, только BUILD_MISMATCH_PERSISTENT
     assert out["persist"]["reloads"] == 0, out["persist"]
@@ -162,6 +183,20 @@ def test_ext_build_baseline_survives_reload():
     assert out["recheck5"]["baseline"] == "B", out["recheck5"]
     assert out["recheck5"]["pending"] is None, out["recheck5"]
     assert out["recheck5"]["active"] is False, out["recheck5"]
+
+    # Fix 4 (§10): флаг versionChecked удалён, mainLoop зовёт проверку каждый цикл
+    assert "let versionChecked" not in js, "флаг versionChecked должен быть удалён"
+    i2 = js.index("async function mainLoop()")
+    assert "await checkExpectedVersion();" in js[i2:i2 + 120], js[i2:i2 + 120]
+
+    # 6) Fix 3 (§10): 10 legacy + B -> prune до 10 по значению (мин. legacy выпадает, B остаётся)
+    assert out["prune6"]["n"] == 10 and out["prune6"]["reloads"] == 1, out["prune6"]
+    assert "B" in out["prune6"]["attempts"] and "b0" not in out["prune6"]["attempts"], out["prune6"]
+    assert out["prune6"]["attempts"].get("b9") == 1009, out["prune6"]  # legacy-совместимость
+
+    # 7) Fix 4 (§10): идемпотентность — первый вызов reload, второй заглушен attempts[build]
+    assert out["ev7"]["n1"] == 1 and out["ev7"]["n2"] == 1, out["ev7"]
+    assert out["ev7"]["attempts"].get("A"), out["ev7"]
 
 
 if __name__ == "__main__":

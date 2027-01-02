@@ -57,6 +57,8 @@ function localFileStatus(f, pl) {
 }
 
 // chat_state телеметрия (IETF health): существующие read_selectors + аккуратные эвристики.
+// Fix 1 (§10): WARN error_container_missing — один раз за жизнь content script.
+let _ecWarned = false;
 function chatState() {
   const rules = SEL.chat_state_rules || {};
   const kw = (arr, src) => Array.isArray(arr) && arr.some((w) => String(src || "").includes(String(w).toLowerCase()));
@@ -69,14 +71,16 @@ function chatState() {
   // контейнера нет → body не сканируется (fail-closed → ready) + WARN error_container_missing.
   const ec = Array.isArray(SEL.error_container) ? SEL.error_container : [SEL.error_container];
   const ecbanner = ec.map((s) => s && document.querySelector(s)).find(Boolean) || null;
-  if (!ecbanner) console.log("[kb] WARN error_container_missing");
+  if (!ecbanner && !_ecWarned) { _ecWarned = true; console.log("[kb] WARN error_container_missing"); }
   const etext = ecbanner ? String(ecbanner.innerText || "").toLowerCase() : "";
   const counts = {};
   for (const s of SEL.read_selectors) counts[s] = document.querySelectorAll(s).length;
   const message_count = Object.values(counts).reduce((a, b) => a + b, 0);
   let state = "ready";
-  if (ecbanner && kw(rules.captcha_or_login, etext)) state = "captcha_or_login";
-  else if (qbanner && kw(rules.quota_exceeded, qtext)) state = "quota_exceeded";
+  // Fix 2 (§10, порядок Раунда 5): quota первым (специфичнее), затем captcha по error_container,
+  // затем network (fallback navigator.onLine). Fail-closed по error_container сохранён.
+  if (qbanner && kw(rules.quota_exceeded, qtext)) state = "quota_exceeded";
+  else if (ecbanner && kw(rules.captcha_or_login, etext)) state = "captcha_or_login";
   else if (!navigator.onLine || (ecbanner && kw(rules.network_error, etext))) state = "network_error";
   else if ((rules.generating || []).some((s) => document.querySelector(s))) state = "generating";
   return { state, message_count };
