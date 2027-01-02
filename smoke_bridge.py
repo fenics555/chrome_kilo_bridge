@@ -247,6 +247,9 @@ def main():
     manifest["outputs"] = {"log": str(SANDBOX / "logs" / "outputs.log")}
     CLIDIR.joinpath("tool.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     CLIDIR.joinpath("policy.yaml").write_text(pol_sandbox, encoding="utf-8")
+    # PATCH 2.1.3 (долг smoke): send-пути песочницы требуют свежего chat_state — seed ready
+    # (NULL_GATE c91e897 режет null); гейты не обходим, состояние пишем штатно через record.
+    bridge_core.record_chat_state("smoke", "ready", None)
 
     mock = subprocess.Popen([sys.executable, "-X", "utf-8", str(ROOT / "tests" / "mock_cdp.py")],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
