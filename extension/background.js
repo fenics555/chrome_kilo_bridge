@@ -428,19 +428,10 @@ async function pickTab() {
   } catch (e) { return null; }
 }
 
-// S1: single-instance guard. Флаг в storage.session переживает перезапуск SW после reload —
-// проверка живости: flag + timestamp; протухший (>60 с без poll) считается мёртвым и перезаписывается.
-async function claimMainLoop() {
-  try {
-    const st = await chrome.storage.session.get("kb_mainloop_active");
-    const rec = st.kb_mainloop_active;
-    if (rec && rec.token && rec.token !== loopToken && Date.now() - Number(rec.last_poll || 0) <= GUARD_STALE_MS) return false;
-    if (!loopToken) loopToken = crypto.randomUUID();
-    loopRecord = { token: loopToken, started_at: Date.now(), last_poll: Date.now() };
-    await chrome.storage.session.set({ kb_mainloop_active: loopRecord });
-  } catch (e) { /* session storage недоступна — одиночный инстанс в этом процессе */ }
-  return true;
-}
+// Fix 4: S1 guard удалён — после reload loopToken="" и свежий stale-rec в storage.session
+// давал false-negative (цикл затухал). MV3 — один SW на расширение; single-instance
+// обеспечивают loopRunning + POLLS_INFLIGHT.
+async function claimMainLoop() { return true; }
 
 function errorBackoff() {
   const delay = backoffMs;
