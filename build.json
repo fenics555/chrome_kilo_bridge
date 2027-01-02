@@ -1,15 +1,15 @@
 {
-  "version": "2.2.0",
+  "version": "2.2.1",
   "files": {
     "bridge_core.py": "30e6c29c24ccea6c67ac234deef9f144a05c87c4264745b7cb12cc3d0d265eb7",
     "ext_transport.py": "e9d9d4795c26e65b29fc3f8f65a45253d4b83dba9d807630725b44e3efff0b8f",
-    "extension/background.js": "fa225f9cc1d79064844f628358738a4086b15a4cd0456176835ba1d2d4e07c9f",
+    "extension/background.js": "98f9acdb2fd6634148b8d4bf2aec4e67506c9b3c32c1f528a4d0e0ffed3b66e6",
     "extension/content.js": "cb53543589a9cdaf1afe2c2158e078f9f92ca7a21ef24c58f7d09082c0ce21a8",
-    "extension/manifest.json": "a7f341106c25ecd40557af4e4733514403ff00d2af5c6ba936ed4b0c1d44a2a4"
+    "extension/manifest.json": "1388c66bd13dfd794d425e7a46622298b107488254e21607509f44abb8df8d72"
   },
-  "ext_build": "20406106ac76",
-  "git_commit": "a5de4b56f3661289c705c3014005819239206dfb",
+  "ext_build": "ae9d68d9ed96",
+  "git_commit": "ced0ddc93fb3148be071e31a02016e97d1838dc2",
   "git_branch": "main",
   "git_dirty": false,
-  "build": "2027-01-02T12:22:12.141052+00:00"
+  "build": "2027-01-02T13:14:24.221624+00:00"
 }
