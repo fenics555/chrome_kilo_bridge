@@ -63,6 +63,7 @@
     "captcha_or_login": ["captcha", "робот", "robot", "sign in", "войти", "login"],
     "network_error": ["network error", "offline", "нет соединения", "не удалось подключиться"]
   },
+  "quota_container": ["[class*=\"quota\"]", "[role=\"alert\"]"],
   "platforms": {
     "deepseek": {
       "file_input": "input[type=file]",

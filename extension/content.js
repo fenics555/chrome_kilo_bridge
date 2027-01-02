@@ -60,14 +60,19 @@ function localFileStatus(f, pl) {
 function chatState() {
   const rules = SEL.chat_state_rules || {};
   const text = String((document.body && document.body.innerText) || "").toLowerCase();
-  const kw = (arr) => Array.isArray(arr) && arr.some((w) => text.includes(String(w).toLowerCase()));
+  const kw = (arr, src) => Array.isArray(arr) && arr.some((w) => String(src || "").includes(String(w).toLowerCase()));
+  // kw-скан квоты — только по баннеру (SEL.quota_container): баннера нет → квота не определяется,
+  // слова в тексте сообщений боя не дают quota_exceeded.
+  const qc = Array.isArray(SEL.quota_container) ? SEL.quota_container : [SEL.quota_container];
+  const qbanner = qc.map((s) => s && document.querySelector(s)).find(Boolean) || null;
+  const qtext = qbanner ? String(qbanner.innerText || "").toLowerCase() : "";
   const counts = {};
   for (const s of SEL.read_selectors) counts[s] = document.querySelectorAll(s).length;
   const message_count = Object.values(counts).reduce((a, b) => a + b, 0);
   let state = "ready";
-  if (kw(rules.captcha_or_login)) state = "captcha_or_login";
-  else if (kw(rules.quota_exceeded)) state = "quota_exceeded";
-  else if (!navigator.onLine || kw(rules.network_error)) state = "network_error";
+  if (kw(rules.captcha_or_login, text)) state = "captcha_or_login";
+  else if (qbanner && kw(rules.quota_exceeded, qtext)) state = "quota_exceeded";
+  else if (!navigator.onLine || kw(rules.network_error, text)) state = "network_error";
   else if ((rules.generating || []).some((s) => document.querySelector(s))) state = "generating";
   return { state, message_count };
 }
